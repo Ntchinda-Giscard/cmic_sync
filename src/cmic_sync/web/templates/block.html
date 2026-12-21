@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% block content %}
+<p class="breadcrumb"><a href="/blocks">Blocages</a> / n° {{ block.id }}</p>
+<div class="pagehead">
+  <h1>{{ "Commande" if block.target_type == "ORDER" else "Client" }} <span class="mono">{{ block.target_key }}</span></h1>
+  {% if block.simulated %}<span class="badge badge-info">Simulation</span>{% endif %}
+  {% if block.released_at %}<span class="badge badge-ok">Levé</span>{% else %}<span class="badge badge-error">Actif</span>{% endif %}
+</div>
+
+<div class="columns">
+  <section class="card">
+    <h2>Détail</h2>
+    <dl class="details">
+      <dt>Client</dt><dd>{{ block.customer or "-" }}</dd>
+      <dt>Commande(s)</dt><dd class="mono">{{ block.order_numbers }}</dd>
+      <dt>Pénalité due</dt><dd>{{ block.penalty_amount | money }}</dd>
+      <dt>Motif</dt><dd>{{ block.reason }}</dd>
+      <dt>Bloqué le</dt><dd>{{ block.blocked_at | dt }}</dd>
+      {% if block.released_at %}
+      <dt>Levé le</dt><dd>{{ block.released_at | dt }} par {{ block.released_by }}</dd>
+      <dt>Motif du déblocage</dt><dd>{{ block.release_reason }}</dd>
+      {% if block.hold_until %}<dt>Pas de reblocage avant</dt><dd>{{ block.hold_until | dt }}</dd>{% endif %}
+      {% endif %}
+    </dl>
+  </section>
+
+  {% if not block.released_at %}
+  <section class="card">
+    <h2>Débloquer manuellement</h2>
+    <p class="muted">
+      {% if block.simulated %}
+        Blocage simulé : rien n'est envoyé à X3, le registre est seulement mis à jour.
+      {% else %}
+        Le déblocage est d'abord demandé à X3 ; en cas de refus, le blocage reste actif.
+      {% endif %}
+    </p>
+    <form method="post" action="/blocks/{{ block.id }}/release" class="stack" data-confirm="Confirmer le déblocage ?">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <label class="field {{ 'has-error' if errors.reason }}">
+        <span>Motif (obligatoire, journalisé)</span>
+        <textarea name="reason" rows="3" maxlength="400" required minlength="5">{{ values.reason or "" }}</textarea>
+        {% if errors.reason %}<small class="error">{{ errors.reason }}</small>{% endif %}
+      </label>
+      <label class="field {{ 'has-error' if errors.hold_hours }}">
+        <span>Dérogation : ne pas rebloquer automatiquement pendant</span>
+        <select name="hold_hours">
+          {% for hours, label in hold_choices %}
+          <option value="{{ hours }}" {% if values.hold_hours == hours %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+        {% if errors.hold_hours %}<small class="error">{{ errors.hold_hours }}</small>{% endif %}
+      </label>
+      <button type="submit" class="button danger">Débloquer</button>
+    </form>
+  </section>
+  {% endif %}
+</div>
+{% endblock %}

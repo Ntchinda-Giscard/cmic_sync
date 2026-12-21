@@ -1,0 +1,24 @@
+{% if events %}
+<div class="tablewrap">
+<table class="table">
+  <thead>
+    <tr><th>Date</th><th>Niveau</th><th>Type</th><th>Commande</th><th>Client</th><th class="num">Montant</th><th>Message</th></tr>
+  </thead>
+  <tbody>
+  {% for e in events %}
+    <tr>
+      <td class="nowrap">{{ e.occurred_at | dt }}</td>
+      <td><span class="badge badge-{{ e.level | lower }}">{{ e.level }}</span></td>
+      <td class="nowrap">{{ event_labels.get(e.event_type, e.event_type) }}</td>
+      <td class="mono">{{ e.order_number or "" }}</td>
+      <td>{{ e.customer or "" }}</td>
+      <td class="num nowrap">{{ e.penalty_amount | money }}</td>
+      <td>{{ e.message }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<p class="muted">Aucun événement.</p>
+{% endif %}

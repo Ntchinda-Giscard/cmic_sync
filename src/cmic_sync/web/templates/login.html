@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="card login">
+  <h1>Intergiciel pénalités X3</h1>
+  <p class="muted">Interface d'administration</p>
+  {% if no_admin %}
+  <div class="notice notice-warning">
+    Aucun administrateur n'existe encore. En créer un sur le serveur :
+    <code>cmic-sync create-admin &lt;identifiant&gt;</code>
+  </div>
+  {% endif %}
+  {% if error %}<div class="notice notice-error" role="alert">{{ error }}</div>{% endif %}
+  <form method="post" action="/login" class="stack">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="next" value="{{ next }}">
+    <label class="field">
+      <span>Identifiant</span>
+      <input name="username" value="{{ username or '' }}" autocomplete="username" required autofocus>
+    </label>
+    <label class="field">
+      <span>Mot de passe</span>
+      <input type="password" name="password" autocomplete="current-password" required>
+    </label>
+    <button type="submit" class="button primary">Se connecter</button>
+  </form>
+</section>
+{% endblock %}

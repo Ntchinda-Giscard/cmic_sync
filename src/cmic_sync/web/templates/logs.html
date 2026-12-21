@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="pagehead">
+  <h1>Journal</h1>
+  <a class="button" href="/logs.csv{{ '?' ~ f.query_string() if f.query_string() }}">Exporter en CSV</a>
+</div>
+<form method="get" action="/logs" class="card filters">
+  <div class="field">
+    <label for="from">Du</label>
+    <input type="date" id="from" name="from" value="{{ f.date_from.isoformat() if f.date_from else '' }}">
+  </div>
+  <div class="field">
+    <label for="to">Au</label>
+    <input type="date" id="to" name="to" value="{{ f.date_to.isoformat() if f.date_to else '' }}">
+  </div>
+  <div class="field">
+    <label for="type">Type</label>
+    <select id="type" name="type">
+      <option value="">Tous</option>
+      {% for value, label in event_types %}
+      <option value="{{ value }}" {% if f.event_type == value %}selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="field">
+    <label for="level">Niveau</label>
+    <select id="level" name="level">
+      <option value="">Tous</option>
+      {% for value in levels %}
+      <option value="{{ value }}" {% if f.level == value %}selected{% endif %}>{{ value }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="field field-grow">
+    <label for="q">N° de commande, client ou texte</label>
+    <input id="q" name="q" value="{{ f.search or '' }}">
+  </div>
+  <div class="filteractions">
+    <button type="submit" class="button primary">Filtrer</button>
+    <a href="/logs">Réinitialiser</a>
+  </div>
+</form>
+
+<section class="card">
+  <p class="muted">{{ total }} événement(s){% if pages > 1 %} · page {{ page }} / {{ pages }}{% endif %}</p>
+  {% include "_events.html" %}
+  {% if pages > 1 %}
+  <nav class="pager" aria-label="Pages">
+    {% if page > 1 %}<a href="/logs?{{ f.query_string(page=page - 1) }}">‹ Précédente</a>{% endif %}
+    <span>Page {{ page }} / {{ pages }}</span>
+    {% if page < pages %}<a href="/logs?{{ f.query_string(page=page + 1) }}">Suivante ›</a>{% endif %}
+  </nav>
+  {% endif %}
+</section>
+{% endblock %}

@@ -1,0 +1,97 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="pagehead"><h1>Paramètres</h1></div>
+<div class="settings">
+  <nav class="subnav" aria-label="Sections des paramètres">
+    {% for key, f in forms.items() %}
+    <a href="/settings/{{ key }}" {% if key == form.name %}aria-current="page"{% endif %}>{{ f.title }}</a>
+    {% endfor %}
+  </nav>
+
+  <section class="card">
+    <h2>{{ form.title }}</h2>
+    <p class="muted">{{ form.intro }}</p>
+    <p class="origin">
+      {% if saved %}
+        Enregistré le {{ saved[0] | dt }}{% if saved[1] %} par {{ saved[1] }}{% endif %}.
+      {% else %}
+        Valeurs initiales issues des variables d'environnement : rien n'a encore été enregistré ici.
+      {% endif %}
+    </p>
+
+    {% if config_error %}<div class="notice notice-error" role="alert">Paramètres enregistrés illisibles : {{ config_error }}</div>{% endif %}
+    {% if errors %}
+    <div class="notice notice-error" role="alert">
+      Rien n'a été enregistré : corriger les champs signalés.
+      {% if errors.__all__ %}<br>{{ errors.__all__ }}{% endif %}
+    </div>
+    {% endif %}
+    {% if test_result %}
+    <div class="notice notice-{{ 'success' if test_result[0] else 'error' }}" role="status">
+      {{ test_result[1] }}
+      <br><small>Test effectué avec les valeurs du formulaire, qui ne sont pas encore enregistrées.</small>
+    </div>
+    {% endif %}
+
+    <form method="post" action="/settings/{{ form.name }}" class="stack" autocomplete="off">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      {% for group, fields in form.groups() %}
+      <fieldset>
+        {% if group %}<legend>{{ group }}</legend>{% endif %}
+        <div class="grid">
+        {% for f in fields %}
+          {% set err = errors.get(f.name) %}
+          {% set fid = "f-" ~ f.name %}
+          {% if f.kind == "checkbox" %}
+          <div class="field field-check {{ 'has-error' if err }}">
+            <label><input type="checkbox" id="{{ fid }}" name="{{ f.name }}" value="1" {% if values[f.name] %}checked{% endif %}> {{ f.label }}</label>
+            {% if f.help %}<small>{{ f.help }}</small>{% endif %}
+            {% if err %}<small class="error">{{ err }}</small>{% endif %}
+          </div>
+          {% else %}
+          <div class="field {{ 'field-wide' if f.kind == 'textarea' or f.name in ('url', 'not_found_pattern', 'fake_order_pattern') }} {{ 'has-error' if err }}">
+            <label for="{{ fid }}">{{ f.label }}</label>
+            {% if f.kind == "select" %}
+              <select id="{{ fid }}" name="{{ f.name }}">
+                {% for value, label in f.choices %}
+                <option value="{{ value }}" {% if values[f.name] == value %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+              </select>
+            {% elif f.kind == "textarea" %}
+              <textarea id="{{ fid }}" name="{{ f.name }}" rows="6" placeholder="{{ f.placeholder }}">{{ values[f.name] }}</textarea>
+            {% elif f.kind == "password" %}
+              <input type="password" id="{{ fid }}" name="{{ f.name }}" value="{{ values[f.name] }}" autocomplete="new-password"
+                     placeholder="{{ 'Enregistré : laisser vide pour le conserver' if f.name in secrets else 'Non renseigné' }}">
+              {% if f.name in secrets %}
+              <label class="inline"><input type="checkbox" name="{{ f.name }}__clear" value="1"> Effacer le mot de passe enregistré</label>
+              {% endif %}
+            {% else %}
+              <input id="{{ fid }}" name="{{ f.name }}" value="{{ values[f.name] }}" placeholder="{{ f.placeholder }}"
+                     type="{{ 'number' if f.kind == 'number' else ('email' if f.kind == 'email' else 'text') }}"
+                     {% if f.kind == 'decimal' %}inputmode="decimal"{% endif %}>
+            {% endif %}
+            {% if f.help %}<small>{{ f.help }}</small>{% endif %}
+            {% if err %}<small class="error">{{ err }}</small>{% endif %}
+          </div>
+          {% endif %}
+        {% endfor %}
+        </div>
+      </fieldset>
+      {% endfor %}
+
+      <div class="formactions">
+        <button type="submit" name="action" value="save" class="button primary">Enregistrer</button>
+        {% if form.test_label %}
+        <div class="testbox">
+          {% if form.test_field %}
+          <label for="f-{{ form.test_field.name }}">{{ form.test_field.label }}</label>
+          <input type="email" id="f-{{ form.test_field.name }}" name="{{ form.test_field.name }}" value="{{ test_value }}">
+          {% endif %}
+          <button type="submit" name="action" value="test" class="button">{{ form.test_label }}</button>
+        </div>
+        {% endif %}
+      </div>
+    </form>
+  </section>
+</div>
+{% endblock %}

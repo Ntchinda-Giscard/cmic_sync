@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="pagehead"><h1>Blocages posés par l'intergiciel</h1></div>
+<nav class="tabs" aria-label="Filtre">
+  <a href="/blocks" {% if active %}aria-current="page"{% endif %}>Actifs</a>
+  <a href="/blocks?state=released" {% if not active %}aria-current="page"{% endif %}>Levés</a>
+</nav>
+<section class="card">
+  {% if rows %}
+  <div class="tablewrap">
+  <table class="table">
+    <thead>
+      <tr>
+        <th>Cible</th><th>Client</th><th>Commande(s)</th><th class="num">Pénalité</th><th>Bloqué le</th>
+        {% if not active %}<th>Levé le</th><th>Par</th><th>Motif du déblocage</th>{% endif %}
+        <th></th>
+      </tr>
+    </thead>
+    <tbody>
+    {% for b in rows %}
+      <tr>
+        <td class="nowrap">
+          {{ "Commande" if b.target_type == "ORDER" else "Client" }} <span class="mono">{{ b.target_key }}</span>
+          {% if b.simulated %}<span class="badge badge-info">Simulation</span>{% endif %}
+        </td>
+        <td>{{ b.customer or "" }}</td>
+        <td class="mono">{{ b.order_numbers }}</td>
+        <td class="num nowrap">{{ b.penalty_amount | money }}</td>
+        <td class="nowrap">{{ b.blocked_at | dt }}</td>
+        {% if not active %}
+        <td class="nowrap">{{ b.released_at | dt }}</td>
+        <td>{{ b.released_by }}</td>
+        <td>{{ b.release_reason }}</td>
+        {% endif %}
+        <td class="nowrap"><a href="/blocks/{{ b.id }}">{{ "Débloquer" if active else "Détail" }}</a></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <p class="muted">{{ "Aucun blocage actif." if active else "Aucun blocage levé." }}</p>
+  {% endif %}
+</section>
+{% endblock %}

@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ title or "Intergiciel" }} · Intergiciel pénalités X3</title>
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+{% if user %}
+<header class="topbar">
+  <a class="brand" href="/">Intergiciel <span>pénalités · Sage X3</span></a>
+  <nav class="mainnav" aria-label="Navigation principale">
+    <a href="/" {% if nav == "dashboard" %}aria-current="page"{% endif %}>Tableau de bord</a>
+    <a href="/blocks" {% if nav == "blocks" %}aria-current="page"{% endif %}>Blocages</a>
+    <a href="/anomalies" {% if nav == "anomalies" %}aria-current="page"{% endif %}>Anomalies</a>
+    <a href="/logs" {% if nav == "logs" %}aria-current="page"{% endif %}>Journal</a>
+    <a href="/settings/source" {% if nav == "settings" %}aria-current="page"{% endif %}>Paramètres</a>
+  </nav>
+  <div class="account">
+    <a href="/account" {% if nav == "account" %}aria-current="page"{% endif %}>{{ user }}</a>
+    <form method="post" action="/logout">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button type="submit" class="linkbutton">Déconnexion</button>
+    </form>
+  </div>
+</header>
+{% endif %}
+<main class="{{ 'page' if user else 'page page-narrow' }}">
+  {% for f in flashes %}
+  <div class="notice notice-{{ 'error' if f.kind == 'error' else 'success' }}" role="status">{{ f.text }}</div>
+  {% endfor %}
+  {% block content %}{% endblock %}
+</main>
+{% if user %}
+<footer class="footer">Heures affichées : {{ timezone }}</footer>
+{% endif %}
+</body>
+</html>

@@ -43,6 +43,16 @@ def upsert_admin(sessions: sessionmaker[Session], username: str, password: str) 
         return False
 
 
+def change_password(sessions: sessionmaker[Session], username: str, current: str, new: str) -> None:
+    if len(new) < MIN_PASSWORD_LENGTH:
+        raise ValueError(f"nouveau mot de passe trop court ({MIN_PASSWORD_LENGTH} caractères minimum)")
+    with sessions.begin() as session:
+        admin = session.scalar(select(AdminUser).where(AdminUser.username == username))
+        if admin is None or not verify_password(current, admin.password_hash):
+            raise ValueError("mot de passe actuel incorrect")
+        admin.password_hash = hash_password(new)
+
+
 def authenticate(sessions: sessionmaker[Session], username: str, password: str) -> bool:
     with sessions.begin() as session:
         admin = session.scalar(select(AdminUser).where(AdminUser.username == username.strip()))

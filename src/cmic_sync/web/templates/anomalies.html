@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="pagehead"><h1>Numéros de commande introuvables dans X3</h1></div>
+<p class="muted">
+  Numéros saisis dans l'outil de planification qu'X3 ne connaît pas. Une anomalie se résout d'elle-même
+  dès que le numéro est corrigé dans l'outil de planification ou créé dans X3.
+</p>
+<nav class="tabs" aria-label="Filtre">
+  <a href="/anomalies" {% if open_ %}aria-current="page"{% endif %}>Ouvertes</a>
+  <a href="/anomalies?state=resolved" {% if not open_ %}aria-current="page"{% endif %}>Résolues</a>
+</nav>
+<section class="card">
+  {% if rows %}
+  <div class="tablewrap">
+  <table class="table">
+    <thead>
+      <tr>
+        <th>N° saisi</th><th>Client (outil de planification)</th><th>Livraison</th><th>Détectée le</th>
+        <th>Vue la dernière fois</th><th>Signalée par email</th>
+        {% if not open_ %}<th>Résolue le</th>{% endif %}
+      </tr>
+    </thead>
+    <tbody>
+    {% for a in rows %}
+      <tr>
+        <td class="mono">{{ a.raw_order_number or "(vide)" }}</td>
+        <td>{{ a.customer_name or "" }}</td>
+        <td class="mono">{{ a.source_ref or "" }}</td>
+        <td class="nowrap">{{ a.first_seen_at | dt }}</td>
+        <td class="nowrap">{{ a.last_seen_at | dt }}</td>
+        <td class="nowrap">{{ (a.notified_at | dt) if a.notified_at else "Non" }}</td>
+        {% if not open_ %}<td class="nowrap">{{ a.resolved_at | dt }}</td>{% endif %}
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <p class="muted">{{ "Aucune anomalie ouverte." if open_ else "Aucune anomalie résolue." }}</p>
+  {% endif %}
+</section>
+{% endblock %}

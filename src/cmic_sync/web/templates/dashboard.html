@@ -1,0 +1,102 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="pagehead">
+  <h1>Tableau de bord</h1>
+  <div class="actions">
+    <form method="post" action="/service/run">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button type="submit" class="button" {% if worker_busy %}disabled{% endif %}>Exécuter un cycle maintenant</button>
+    </form>
+    {% if config.processing.enabled %}
+    <form method="post" action="/service/stop" data-confirm="Arrêter le traitement automatique ?">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button type="submit" class="button danger">Arrêter le traitement</button>
+    </form>
+    {% else %}
+    <form method="post" action="/service/start">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button type="submit" class="button primary">Démarrer le traitement</button>
+    </form>
+    {% endif %}
+  </div>
+</div>
+
+{% if config_error %}
+<div class="notice notice-error" role="alert">Paramètres enregistrés illisibles : {{ config_error }}</div>
+{% endif %}
+
+<section class="tiles">
+  <div class="tile">
+    <span class="tile-label">Traitement</span>
+    {% if config.processing.enabled %}
+      <span class="tile-value"><span class="dot dot-ok"></span>{{ "En cours" if worker_busy else "Actif" }}</span>
+    {% else %}
+      <span class="tile-value"><span class="dot dot-off"></span>Arrêté</span>
+    {% endif %}
+    <span class="tile-note">
+      {{ "Simulation" if config.processing.dry_run else "Réel" }} ·
+      X3 {{ "simulé" if config.x3.backend == "fake" else "SOAP" }} ·
+      toutes les {{ config.processing.interval_seconds }} s
+      {% if not worker_alive %}· boucle non lancée{% endif %}
+    </span>
+  </div>
+  <a class="tile" href="/blocks">
+    <span class="tile-label">Blocages actifs</span>
+    <span class="tile-value">{{ counts.active_blocks }}</span>
+    <span class="tile-note">{{ counts.simulated_blocks }} simulé(s)</span>
+  </a>
+  <a class="tile" href="/anomalies">
+    <span class="tile-label">Anomalies ouvertes</span>
+    <span class="tile-value">{{ counts.open_anomalies }}</span>
+    <span class="tile-note">{{ counts.unnotified_anomalies }} non signalée(s) par email</span>
+  </a>
+  <a class="tile" href="/logs?level=ERROR">
+    <span class="tile-label">Erreurs (24 h)</span>
+    <span class="tile-value {{ 'text-error' if counts.errors_24h }}">{{ counts.errors_24h }}</span>
+    <span class="tile-note">voir le journal</span>
+  </a>
+</section>
+
+<div class="columns">
+  <section class="card">
+    <h2>Dernier cycle</h2>
+    {% if last_cycle %}
+      <p>
+        {% if last_cycle.ok %}<span class="badge badge-ok">Réussi</span>{% else %}<span class="badge badge-error">Erreur</span>{% endif %}
+        {{ last_cycle.finished_at | dt }}
+        <span class="muted">({{ "manuel" if last_cycle.trigger == "manuel" else "automatique" }})</span>
+      </p>
+      <p>{{ last_cycle.summary or last_cycle.error }}</p>
+    {% else %}
+      <p class="muted">Aucun cycle exécuté pour l'instant.</p>
+    {% endif %}
+    <h2>Dernier rapport d'anomalies</h2>
+    {% if last_alert %}
+      <p>{{ last_alert.at | dt }} : {{ last_alert.count }} anomalie(s) signalée(s).</p>
+    {% else %}
+      <p class="muted">Aucun rapport envoyé.</p>
+    {% endif %}
+  </section>
+
+  <section class="card">
+    <h2>Points d'attention</h2>
+    {% if warnings %}
+    <ul class="checklist">
+      {% for w in warnings %}
+      <li class="check-{{ w.kind }}"><a href="{{ w.href }}">{{ w.text }}</a></li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="muted">Rien à signaler.</p>
+    {% endif %}
+  </section>
+</div>
+
+<section class="card">
+  <div class="cardhead">
+    <h2>Derniers événements</h2>
+    <a href="/logs">Tout le journal</a>
+  </div>
+  {% include "_events.html" %}
+</section>
+{% endblock %}
