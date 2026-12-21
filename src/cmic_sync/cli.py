@@ -3,19 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import logging
 import signal
-import threading
+import sys
 from pathlib import Path
 
-from sqlalchemy import func, select
-from sqlalchemy.orm import Session
-
 from cmic_sync.config import Settings, get_settings
-from cmic_sync.db.engines import describe
-from cmic_sync.db.source_models import Livraison
-from cmic_sync.runtime import build_app_engine, build_runtime, build_source_engine
-from cmic_sync.x3.gateway import build_gateway
 
 log = logging.getLogger("cmic_sync")
 
@@ -23,11 +17,18 @@ log = logging.getLogger("cmic_sync")
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="cmic-sync", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("check", help="Teste les connexions : base source, base applicative, X3")
-    sub.add_parser("migrate", help="Applique les migrations de la base applicative")
+    serve = sub.add_parser("serve", help="Lance l'interface d'administration et le traitement (production)")
+    serve.add_argument("--host", help="Adresse d'écoute (défaut : WEB_HOST)")
+    serve.add_argument("--port", type=int, help="Port d'écoute (défaut : WEB_PORT)")
+    serve.add_argument("--no-worker", action="store_true", help="Interface seule, sans cycles automatiques")
+    sub.add_parser("run", help="Lance le traitement seul, sans interface")
     sub.add_parser("once", help="Exécute un seul cycle de traitement")
-    run = sub.add_parser("run", help="Lance le service (un cycle à chaque intervalle)")
-    run.add_argument("--migrate", action="store_true", help="Applique les migrations au démarrage")
+    sub.add_parser("check", help="Teste les connexions : base propre, base source, X3")
+    sub.add_parser("migrate", help="Crée ou met à jour la base SQLite de l'intergiciel")
+    admin = sub.add_parser("create-admin", help="Crée un administrateur ou change son mot de passe")
+    admin.add_argument("username")
+    admin.add_argument("--password-stdin", action="store_true", help="Lit le mot de passe sur l'entrée standard")
+    sub.add_parser("gen-secret", help="Génère une valeur pour SECRET_KEY")
     load = sub.add_parser(
         "dev-load-source",
         help="[dev] Charge un dump MySQL de l'outil de planification dans PostgreSQL",
@@ -36,6 +37,12 @@ def main(argv: list[str] | None = None) -> int:
     load.add_argument("--reset", action="store_true", help="Recrée les tables source avant chargement")
 
     args = parser.parse_args(argv)
+    if args.command == "gen-secret":  # ne dépend d'aucune configuration
+        from cmic_sync.security import generate_secret_key
+
+        print(generate_secret_key())
+        return 0
+
     settings = get_settings()
     logging.basicConfig(
         level=settings.log_level.upper(),
@@ -43,107 +50,175 @@ def main(argv: list[str] | None = None) -> int:
     )
     logging.getLogger("alembic.runtime.plugins").setLevel(logging.WARNING)
     handlers = {
+        "serve": _serve,
+        "run": _run,
+        "once": _once,
         "check": _check,
         "migrate": _migrate,
-        "once": _once,
-        "run": _run,
+        "create-admin": _create_admin,
         "dev-load-source": _dev_load_source,
     }
     return handlers[args.command](settings, args)
 
 
-def _check(settings: Settings, _args: argparse.Namespace) -> int:
-    ok = True
+def _open_service(settings: Settings):  # noqa: ANN202 - import tardif
+    from cmic_sync.service import Service
 
-    source = build_source_engine(settings)
+    service = Service(settings)
+    service.migrate()
+    log.info("Base de l'intergiciel : %s", settings.app_db_path.resolve())
+    return service
+
+
+def _serve(settings: Settings, args: argparse.Namespace) -> int:
+    import uvicorn
+
+    from cmic_sync.admins import admin_count
+    from cmic_sync.security import SecretKeyError
+    from cmic_sync.web.app import create_app
+
+    service = _open_service(settings)
     try:
-        with Session(source) as session:
-            count = session.scalar(select(func.count()).select_from(Livraison))
-        print(f"[OK] Base source      {describe(source)} : {count} livraisons")
-    except Exception as exc:
-        ok = False
-        print(f"[KO] Base source      {describe(source)} : {exc.__class__.__name__}: {exc}")
+        service.ensure_env_admin()
+        app = create_app(service, start_worker=not args.no_worker)
+    except (SecretKeyError, ValueError) as exc:
+        print(f"Démarrage impossible : {exc}", file=sys.stderr)
+        service.close()
+        return 2
+    if admin_count(service.sessions) == 0:
+        log.warning("Aucun administrateur : en créer un avec `cmic-sync create-admin <identifiant>`")
+    host, port = args.host or settings.web_host, args.port or settings.web_port
+    log.info("Interface d'administration : http://%s:%s", host, port)
+    try:
+        uvicorn.run(app, host=host, port=port, log_level=settings.log_level.lower(), proxy_headers=True)
     finally:
-        source.dispose()
+        service.close()
+    return 0
 
-    app = build_app_engine(settings)
+
+def _run(settings: Settings, _args: argparse.Namespace) -> int:
+    from cmic_sync.worker import WorkerLoop
+
+    service = _open_service(settings)
+    loop = WorkerLoop(service)
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, lambda *_: loop.stop(timeout=0))
     try:
-        from alembic.runtime.migration import MigrationContext
-
-        with app.connect() as conn:
-            schema = settings.app_db_schema if conn.dialect.name == "postgresql" else None
-            context = MigrationContext.configure(conn, opts={"version_table_schema": schema})
-            revision = context.get_current_revision()
-        state = revision or "aucune migration appliquée (lancer `cmic-sync migrate`)"
-        print(f"[OK] Base applicative {describe(app)} : révision {state}")
-    except Exception as exc:
-        ok = False
-        print(f"[KO] Base applicative {describe(app)} : {exc.__class__.__name__}: {exc}")
+        loop.run_forever()
     finally:
-        app.dispose()
-
-    try:
-        gateway = build_gateway(settings)
-        try:
-            gateway.ping()
-        finally:
-            gateway.close()
-        print(f"[OK] Sage X3          backend={settings.x3_backend} url={settings.x3_url or '-'}")
-    except Exception as exc:
-        ok = False
-        print(f"[KO] Sage X3          backend={settings.x3_backend} : {exc}")
-
-    return 0 if ok else 1
-
-
-def _migrate(_settings: Settings, _args: argparse.Namespace) -> int:
-    from alembic import command
-    from alembic.config import Config
-
-    config = Config()
-    config.set_main_option("script_location", "cmic_sync:migrations")
-    command.upgrade(config, "head")
+        service.close()
     return 0
 
 
 def _once(settings: Settings, _args: argparse.Namespace) -> int:
     from cmic_sync.worker import run_once
 
-    rt = build_runtime(settings)
+    service = _open_service(settings)
     try:
-        report = run_once(rt)
+        report = run_once(service, force=True, trigger="manuel")
     finally:
-        rt.close()
+        service.close()
     if report is None:
         return 1
     print(report.summary())
     return 0
 
 
-def _run(settings: Settings, args: argparse.Namespace) -> int:
-    from cmic_sync.worker import run_forever
+def _check(settings: Settings, _args: argparse.Namespace) -> int:
+    from sqlalchemy import func, select
+    from sqlalchemy.orm import Session
 
-    if args.migrate:
-        _migrate(settings, args)
-    stop = threading.Event()
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        signal.signal(sig, lambda *_: stop.set())
-    rt = build_runtime(settings)
+    from cmic_sync.db.engines import build_sqlite_engine, describe
+    from cmic_sync.db.migrate import current_revision, head_revision
+    from cmic_sync.db.source_models import Livraison
+    from cmic_sync.managed_config import ManagedConfig
+    from cmic_sync.service import Service, build_source_engine
+    from cmic_sync.x3.gateway import build_gateway
+
+    ok = True
+    path = settings.app_db_path.resolve()
+    config = ManagedConfig.from_env(settings)
+    if not path.exists():
+        print(f"[--] Base propre      {path} : pas encore créée (elle le sera au démarrage)")
+    else:
+        engine = build_sqlite_engine(path)
+        try:
+            revision, head = current_revision(engine), head_revision()
+            if revision == head:
+                config = Service(settings, app_engine=engine).load_config()
+                print(f"[OK] Base propre      {path} : révision {revision}")
+            else:
+                print(f"[--] Base propre      {path} : révision {revision}, {head} attendue (`cmic-sync migrate`)")
+        except Exception as exc:
+            ok = False
+            print(f"[KO] Base propre      {path} : {exc.__class__.__name__}: {exc}")
+        finally:
+            engine.dispose()
+
     try:
-        run_forever(rt, stop)
+        source = build_source_engine(settings, config.source)
+        try:
+            with Session(source) as session:
+                count = session.scalar(select(func.count()).select_from(Livraison))
+            print(f"[OK] Base source      {describe(source)} : {count} livraisons")
+        finally:
+            source.dispose()
+    except Exception as exc:
+        ok = False
+        print(f"[KO] Base source      {exc.__class__.__name__}: {exc}")
+
+    x3 = config.x3
+    try:
+        gateway = build_gateway(x3)
+        try:
+            gateway.ping()
+        finally:
+            gateway.close()
+        print(f"[OK] Sage X3          backend={x3.backend} url={x3.url or '-'}")
+    except Exception as exc:
+        ok = False
+        print(f"[KO] Sage X3          backend={x3.backend} : {exc}")
+    return 0 if ok else 1
+
+
+def _migrate(settings: Settings, _args: argparse.Namespace) -> int:
+    _open_service(settings).close()
+    print(f"Base de l'intergiciel à jour : {settings.app_db_path.resolve()}")
+    return 0
+
+
+def _create_admin(settings: Settings, args: argparse.Namespace) -> int:
+    from cmic_sync.admins import MIN_PASSWORD_LENGTH, upsert_admin
+
+    if args.password_stdin:
+        password = sys.stdin.readline().rstrip("\r\n")
+    else:
+        password = getpass.getpass(f"Mot de passe ({MIN_PASSWORD_LENGTH} caractères minimum) : ")
+        if password != getpass.getpass("Confirmation : "):
+            print("Les deux saisies ne correspondent pas.", file=sys.stderr)
+            return 1
+    service = _open_service(settings)
+    try:
+        created = upsert_admin(service.sessions, args.username, password)
+    except ValueError as exc:
+        print(f"Refusé : {exc}", file=sys.stderr)
+        return 1
     finally:
-        rt.close()
+        service.close()
+    print(f"Administrateur {args.username!r} {'créé' if created else 'mis à jour'}.")
     return 0
 
 
 def _dev_load_source(settings: Settings, args: argparse.Namespace) -> int:
+    from cmic_sync.db.engines import build_engine
     from cmic_sync.devtools.mysql_dump import load_dump_into_postgres
 
-    engine = build_source_engine(settings)
+    if not settings.source_database_url:
+        print("SOURCE_DATABASE_URL (ou DATABASE_URL) requise", file=sys.stderr)
+        return 2
+    engine = build_engine(settings.source_database_url, pg_schema=settings.source_db_schema)
     try:
-        counts = load_dump_into_postgres(
-            args.dump, engine, schema=settings.source_db_schema, reset=args.reset
-        )
+        counts = load_dump_into_postgres(args.dump, engine, schema=settings.source_db_schema, reset=args.reset)
     finally:
         engine.dispose()
     for table, count in counts.items():
