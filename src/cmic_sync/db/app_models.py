@@ -10,7 +10,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import JSON, BigInteger, Boolean, Index, Integer, MetaData, Numeric, String
+from sqlalchemy import JSON, BigInteger, Boolean, Index, Integer, MetaData, Numeric, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from cmic_sync.db.types import UTCDateTime
@@ -53,6 +53,8 @@ class X3Block(AppBase):
     released_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     release_reason: Mapped[str | None] = mapped_column(String(500))
     released_by: Mapped[str | None] = mapped_column(String(64))
+    # Déblocage manuel (EF-13) : pas de nouveau blocage automatique de la cible avant cette date.
+    hold_until: Mapped[datetime | None] = mapped_column(UTCDateTime())
 
 
 class OrderAnomaly(AppBase):
@@ -85,3 +87,27 @@ class EventLog(AppBase):
     penalty_amount: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
     message: Mapped[str] = mapped_column(String(1000))
     details: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+
+
+class AppSetting(AppBase):
+    """Paramètres saisis dans l'interface (une ligne par section, JSON ; secrets chiffrés, EF-20)
+    et état interne du service (clés `state.*`)."""
+
+    __tablename__ = "app_setting"
+
+    name: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[str] = mapped_column(Text)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime())
+    updated_by: Mapped[str | None] = mapped_column(String(64))
+
+
+class AdminUser(AppBase):
+    """Administrateurs de l'interface (EF-19). Mot de passe haché (scrypt)."""
+
+    __tablename__ = "admin_user"
+
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
+    username: Mapped[str] = mapped_column(String(64), unique=True)
+    password_hash: Mapped[str] = mapped_column(String(255))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime())
+    last_login_at: Mapped[datetime | None] = mapped_column(UTCDateTime())

@@ -75,6 +75,17 @@ class Settings(BaseSettings):
 
     log_level: str = "INFO"
 
+    # --- Interface d'administration ---
+    # Clé Fernet : chiffre les mots de passe en base (EF-20) et signe les sessions. `cmic-sync gen-secret`.
+    secret_key: SecretStr | None = None
+    web_host: str = "127.0.0.1"
+    web_port: int = 8080
+    session_cookie_secure: bool = False  # true derrière HTTPS
+    display_timezone: str = "Africa/Douala"
+    # Création du premier administrateur au démarrage, si aucun n'existe.
+    admin_username: str | None = None
+    admin_password: SecretStr | None = None
+
     @field_validator(
         "source_db_schema",
         "app_db_schema",
@@ -84,6 +95,9 @@ class Settings(BaseSettings):
         "x3_user",
         "x3_block_publication",
         "penalty_max_threshold",
+        "secret_key",
+        "admin_username",
+        "admin_password",
         mode="before",
     )
     @classmethod
