@@ -91,15 +91,42 @@ FORMS: dict[str, SectionForm] = {
             Field(
                 "block_publication",
                 "Sous-programme de blocage",
-                help="Code de publication du sous-programme X3 qui pose / lève le blocage (à développer côté X3).",
+                help=(
+                    "Code de publication du sous-programme X3 qui pose / lève le blocage "
+                    "(à développer côté X3)."
+                ),
                 group="Objets et champs X3 (à valider avec le consultant X3)",
             ),
-            Field("order_publication", "Publication commande", group="Objets et champs X3 (à valider avec le consultant X3)"),
-            Field("order_key_field", "Champ n° de commande", group="Objets et champs X3 (à valider avec le consultant X3)"),
-            Field("order_customer_field", "Champ client commandé", group="Objets et champs X3 (à valider avec le consultant X3)"),
-            Field("customer_publication", "Publication client", group="Objets et champs X3 (à valider avec le consultant X3)"),
-            Field("customer_key_field", "Champ code client", group="Objets et champs X3 (à valider avec le consultant X3)"),
-            Field("customer_type_field", "Champ type de client", group="Objets et champs X3 (à valider avec le consultant X3)"),
+            Field(
+                "order_publication",
+                "Publication commande",
+                group="Objets et champs X3 (à valider avec le consultant X3)",
+            ),
+            Field(
+                "order_key_field",
+                "Champ n° de commande",
+                group="Objets et champs X3 (à valider avec le consultant X3)",
+            ),
+            Field(
+                "order_customer_field",
+                "Champ client commandé",
+                group="Objets et champs X3 (à valider avec le consultant X3)",
+            ),
+            Field(
+                "customer_publication",
+                "Publication client",
+                group="Objets et champs X3 (à valider avec le consultant X3)",
+            ),
+            Field(
+                "customer_key_field",
+                "Champ code client",
+                group="Objets et champs X3 (à valider avec le consultant X3)",
+            ),
+            Field(
+                "customer_type_field",
+                "Champ type de client",
+                group="Objets et champs X3 (à valider avec le consultant X3)",
+            ),
             Field(
                 "misc_customer_type_values",
                 "Valeurs « client divers »",
@@ -222,7 +249,11 @@ def display_values(form: SectionForm, section: Section) -> dict[str, Any]:
 
 
 def secrets_set(form: SectionForm, section: Section) -> set[str]:
-    return {f.name for f in form.fields if f.kind == "password" and isinstance(getattr(section, f.name), SecretStr)}
+    return {
+        f.name
+        for f in form.fields
+        if f.kind == "password" and isinstance(getattr(section, f.name), SecretStr)
+    }
 
 
 @dataclass

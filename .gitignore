@@ -9,3 +9,5 @@ wheels/
 # Virtual environments
 .venv
 .env
+# Base SQLite propre à l'intergiciel
+data/

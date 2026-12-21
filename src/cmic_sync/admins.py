@@ -36,7 +36,9 @@ def upsert_admin(sessions: sessionmaker[Session], username: str, password: str) 
         admin = session.scalar(select(AdminUser).where(AdminUser.username == username))
         if admin is None:
             session.add(
-                AdminUser(username=username, password_hash=hash_password(password), created_at=datetime.now(UTC))
+                AdminUser(
+                    username=username, password_hash=hash_password(password), created_at=datetime.now(UTC)
+                )
             )
             return True
         admin.password_hash = hash_password(password)

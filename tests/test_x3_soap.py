@@ -1,8 +1,8 @@
 import httpx
 import pytest
 
-from cmic_sync.config import Settings
 from cmic_sync.domain import BlockTarget, TargetType, X3Order
+from cmic_sync.managed_config import X3Config
 from cmic_sync.x3.gateway import SoapX3Gateway, X3CallError, build_block_input
 from cmic_sync.x3.soap import X3CallContext, X3SoapClient, X3SoapFault, X3TransportError
 
@@ -59,13 +59,7 @@ def make_client(handler, **context) -> X3SoapClient:
 
 
 def make_gateway(handler) -> SoapX3Gateway:
-    settings = Settings(
-        _env_file=None,
-        SOURCE_DATABASE_URL="sqlite://",
-        APP_DATABASE_URL="sqlite://",
-        x3_block_publication="YPENBLK",
-    )
-    return SoapX3Gateway(make_client(handler), settings)
+    return SoapX3Gateway(make_client(handler), X3Config(backend="soap", block_publication="YPENBLK"))
 
 
 # --- Client SOAP ---

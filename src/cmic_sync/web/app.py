@@ -93,7 +93,9 @@ def _templates(service: Service) -> Jinja2Templates:
 def create_app(service: Service, *, start_worker: bool = True) -> FastAPI:
     secret_key = service.settings.secret_key
     if secret_key is None:
-        raise SecretKeyError("SECRET_KEY est requise pour l'interface : en générer une avec `cmic-sync gen-secret`")
+        raise SecretKeyError(
+            "SECRET_KEY est requise pour l'interface : en générer une avec `cmic-sync gen-secret`"
+        )
     worker = WorkerLoop(service) if start_worker else None
 
     @asynccontextmanager
@@ -141,7 +143,10 @@ def create_app(service: Service, *, start_worker: bool = True) -> FastAPI:
             "error.html",
             status_code=403,
             title="Formulaire expiré",
-            message="Le formulaire a expiré ou ne vient pas de cette interface. Recharger la page puis recommencer.",
+            message=(
+                "Le formulaire a expiré ou ne vient pas de cette interface. "
+                "Recharger la page puis recommencer."
+            ),
         )
 
     @app.exception_handler(StarletteHTTPException)

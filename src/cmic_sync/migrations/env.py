@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 
 from alembic import context
-from sqlalchemy import Connection, URL
+from sqlalchemy import URL, Connection
 
 from cmic_sync.config import get_settings
 from cmic_sync.db.app_models import AppBase

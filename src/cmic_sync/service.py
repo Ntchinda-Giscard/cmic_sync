@@ -151,7 +151,10 @@ class Service:
             gateway.close()
         if x3.backend == "fake":
             return "X3 simulé : aucun appel réel n'est fait (choisir le backend SOAP pour la production)."
-        return f"Web service X3 joignable : publication {x3.order_publication} décrite par le pool {x3.pool_alias}."
+        return (
+            f"Web service X3 joignable : publication {x3.order_publication} "
+            f"décrite par le pool {x3.pool_alias}."
+        )
 
     def close(self) -> None:
         with self._lock:

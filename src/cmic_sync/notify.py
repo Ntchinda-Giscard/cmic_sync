@@ -90,7 +90,8 @@ def build_anomaly_digest(anomalies: list[OrderAnomaly], tz: tzinfo) -> tuple[str
     lines = [
         "Bonjour,",
         "",
-        f"{count} numéro(s) de commande saisi(s) dans l'outil de planification n'existe(nt) pas dans Sage X3.",
+        f"{count} numéro(s) de commande saisi(s) dans l'outil de planification "
+        "n'existe(nt) pas dans Sage X3.",
         "Tant qu'ils ne sont pas corrigés, ces commandes ne peuvent pas être bloquées en cas de pénalité.",
         "",
     ]

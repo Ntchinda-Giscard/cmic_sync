@@ -10,3 +10,4 @@ docs
 docker
 docker-compose.yml
 *.sql
+data

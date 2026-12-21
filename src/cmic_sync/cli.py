@@ -27,7 +27,9 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("migrate", help="Crée ou met à jour la base SQLite de l'intergiciel")
     admin = sub.add_parser("create-admin", help="Crée un administrateur ou change son mot de passe")
     admin.add_argument("username")
-    admin.add_argument("--password-stdin", action="store_true", help="Lit le mot de passe sur l'entrée standard")
+    admin.add_argument(
+        "--password-stdin", action="store_true", help="Lit le mot de passe sur l'entrée standard"
+    )
     sub.add_parser("gen-secret", help="Génère une valeur pour SECRET_KEY")
     load = sub.add_parser(
         "dev-load-source",
@@ -148,7 +150,10 @@ def _check(settings: Settings, _args: argparse.Namespace) -> int:
                 config = Service(settings, app_engine=engine).load_config()
                 print(f"[OK] Base propre      {path} : révision {revision}")
             else:
-                print(f"[--] Base propre      {path} : révision {revision}, {head} attendue (`cmic-sync migrate`)")
+                print(
+                    f"[--] Base propre      {path} : révision {revision}, "
+                    f"{head} attendue (`cmic-sync migrate`)"
+                )
         except Exception as exc:
             ok = False
             print(f"[KO] Base propre      {path} : {exc.__class__.__name__}: {exc}")
@@ -218,7 +223,9 @@ def _dev_load_source(settings: Settings, args: argparse.Namespace) -> int:
         return 2
     engine = build_engine(settings.source_database_url, pg_schema=settings.source_db_schema)
     try:
-        counts = load_dump_into_postgres(args.dump, engine, schema=settings.source_db_schema, reset=args.reset)
+        counts = load_dump_into_postgres(
+            args.dump, engine, schema=settings.source_db_schema, reset=args.reset
+        )
     finally:
         engine.dispose()
     for table, count in counts.items():

@@ -1,13 +1,14 @@
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import select
 
+from cmic_sync.config_store import STATE_LAST_CYCLE
 from cmic_sync.db.app_models import EventLog
 from cmic_sync.domain import BlockTarget, CustomerKind, PenaltyStatus, PlanningOrder, TargetType, X3Order
-from cmic_sync.planning.source import SourceUnavailable
 from cmic_sync.sync.engine import SyncEngine
+from cmic_sync.sync.store import SyncStore
 from cmic_sync.worker import run_once
 from cmic_sync.x3.gateway import FakeX3Gateway
 from cmic_sync.x3.soap import X3TransportError
@@ -200,12 +201,60 @@ def test_x3_failure_during_block_leaves_no_registry_entry(store):
     assert store.active_blocks(simulated=False) == {}
 
 
-def test_worker_logs_an_error_and_survives_when_the_source_is_down(sessions, store):
-    class SourceDown:
-        def fetch_orders(self):
-            raise SourceUnavailable("MySQL injoignable")
+def test_manual_release_hold_prevents_reblocking_until_it_expires(sessions):
+    now = [datetime(2026, 12, 1, 8, 0, tzinfo=UTC)]
+    store = SyncStore(sessions, clock=lambda: now[0])
+    gateway = FakeX3Gateway(orders={"ORD-1": X3Order("ORD-1", None)})
+    engine = SyncEngine(ListSource(line("ORD-1", status=DUE, amount="10")), gateway, store, dry_run=False)
+    engine.run_cycle()
+    block = store.active_blocks(simulated=False)[order_target("ORD-1")]
 
-    engine = SyncEngine(SourceDown(), FakeX3Gateway(), store, dry_run=False)
+    assert store.record_release(
+        block, reason="accord", released_by="admin", hold_until=now[0] + timedelta(hours=24)
+    )
+    held = engine.run_cycle()
+    now[0] += timedelta(hours=25)
+    expired = engine.run_cycle()
 
-    assert run_once(SimpleNamespace(sync=engine, store=store)) is None
-    assert [e.level for e in events(sessions, "ERROR")] == ["ERROR"]
+    assert (held.blocks_applied, held.blocks_held) == (0, 1)
+    assert expired.blocks_applied == 1
+
+
+def test_release_is_recorded_only_once(store):
+    gateway = FakeX3Gateway(orders={"ORD-1": X3Order("ORD-1", None)})
+    SyncEngine(ListSource(line("ORD-1", status=DUE, amount="10")), gateway, store, dry_run=False).run_cycle()
+    block = store.active_blocks(simulated=False)[order_target("ORD-1")]
+
+    assert store.record_release(block, reason="premier", released_by="admin") is True
+    assert store.record_release(block, reason="second", released_by="admin") is False
+
+
+# --- Boucle du service ---
+
+
+def test_worker_logs_an_error_and_survives_when_the_source_is_down(make_service, tmp_path):
+    empty = tmp_path / "vide.db"  # base sans table livraison : lecture impossible
+    service = make_service(SOURCE_DATABASE_URL=f"sqlite:///{empty.as_posix()}")
+
+    assert run_once(service) is None
+    assert [e.level for e in events(service.sessions, "ERROR")] == ["ERROR"]
+    assert service.config_store.get_state(STATE_LAST_CYCLE)["ok"] is False
+
+
+def test_worker_runs_a_cycle_against_the_planning_database(service):
+    report = run_once(service)
+
+    assert report is not None
+    assert (report.rows_read, report.anomalies_new) == (2, 1)
+    assert service.store.open_anomaly_numbers() == {"BC*999"}
+
+
+def test_stopped_processing_skips_automatic_cycles_but_not_manual_ones(service):
+    config = service.load_config()
+    service.config_store.save_section(
+        "processing", config.processing.model_copy(update={"enabled": False}), updated_by="test"
+    )
+
+    assert run_once(service) is None
+    assert service.config_store.get_state(STATE_LAST_CYCLE) is None
+    assert run_once(service, force=True) is not None

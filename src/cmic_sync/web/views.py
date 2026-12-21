@@ -220,7 +220,9 @@ def login(request: Request, form: FormData = Depends(checked_form)) -> Response:
     if not authenticate(service.sessions, username, password):
         throttle.failure(key)
         service.store.log_event(
-            "AUTH", f"Échec de connexion ({username or 'identifiant vide'})", level="WARNING",
+            "AUTH",
+            f"Échec de connexion ({username or 'identifiant vide'})",
+            level="WARNING",
             details={"ip": client_ip(request)},
         )
         return failed("Identifiant ou mot de passe incorrect.", 401)
@@ -242,7 +244,9 @@ def logout(request: Request, form: FormData = Depends(checked_form)) -> Response
 # --- Tableau de bord ---
 
 
-def _warnings(config: ManagedConfig, service: Service, last_cycle: dict[str, Any] | None) -> list[dict[str, str]]:
+def _warnings(
+    config: ManagedConfig, service: Service, last_cycle: dict[str, Any] | None
+) -> list[dict[str, str]]:
     out: list[dict[str, str]] = []
 
     def add(text_: str, href: str, kind: str = "warning") -> None:
@@ -253,7 +257,11 @@ def _warnings(config: ManagedConfig, service: Service, last_cycle: dict[str, Any
     if not config.source.configured and not service.settings.source_database_url:
         add("Base de l'outil de planification non configurée.", "/settings/source", "error")
     if config.processing.dry_run:
-        add("Mode simulation : aucune écriture dans X3, les blocages sont seulement journalisés.", "/settings/processing", "info")
+        add(
+            "Mode simulation : aucune écriture dans X3, les blocages sont seulement journalisés.",
+            "/settings/processing",
+            "info",
+        )
     if config.x3.backend == "fake":
         add("X3 simulé : les numéros sont vérifiés par leur format, pas dans X3.", "/settings/x3", "info")
     if last_cycle and last_cycle.get("penalty_data_available") is False:
@@ -303,7 +311,10 @@ def service_action(
         service.store.log_event("SERVICE", f"Cycle lancé manuellement par {user}")
         if worker is not None and worker.alive:
             worker.trigger_now()
-            flash(request, "Cycle demandé : il démarre dans un instant. Recharger la page pour voir le résultat.")
+            flash(
+                request,
+                "Cycle demandé : il démarre dans un instant. Recharger la page pour voir le résultat.",
+            )
         else:
             report = run_once(service, force=True, trigger="manuel")
             if report is None:
@@ -397,7 +408,13 @@ def settings_save(
     test_value = str(data.get(form.test_field.name) or "").strip() if form.test_field else ""
     if result.section is None:
         return _render_settings(
-            request, form, config, values=result.values, errors=result.errors, status_code=400, test_value=test_value
+            request,
+            form,
+            config,
+            values=result.values,
+            errors=result.errors,
+            status_code=400,
+            test_value=test_value,
         )
 
     if data.get("action") == "test" and form.test_label:
@@ -431,7 +448,9 @@ def _run_test(
             if not section.recipients:
                 return False, "Aucun destinataire à tester."
             send_email(config.smtp, section.recipients, *_test_email(user))
-            service.store.log_event("EMAIL", f"Email de test envoyé à {', '.join(section.recipients)} par {user}")
+            service.store.log_event(
+                "EMAIL", f"Email de test envoyé à {', '.join(section.recipients)} par {user}"
+            )
             return True, f"Email de test envoyé à {', '.join(section.recipients)}."
     except EmailError as exc:
         return False, f"Échec de l'envoi : {exc}"
@@ -465,14 +484,23 @@ def block_detail(request: Request, block_id: int, user: str = Depends(require_ad
     if block is None:
         raise HTTPException(404)
     return render(
-        request, "block.html", title=f"Blocage n° {block.id}", nav="blocks", block=block,
-        hold_choices=HOLD_CHOICES, errors={}, values={"hold_hours": 72},
+        request,
+        "block.html",
+        title=f"Blocage n° {block.id}",
+        nav="blocks",
+        block=block,
+        hold_choices=HOLD_CHOICES,
+        errors={},
+        values={"hold_hours": 72},
     )
 
 
 @router.post("/blocks/{block_id}/release")
 def block_release(
-    request: Request, block_id: int, user: str = Depends(require_admin), data: FormData = Depends(checked_form)
+    request: Request,
+    block_id: int,
+    user: str = Depends(require_admin),
+    data: FormData = Depends(checked_form),
 ) -> Response:
     service = get_service(request)
     block = service.store.get_block(block_id)
@@ -490,8 +518,15 @@ def block_release(
         errors["hold_hours"] = "Durée non autorisée."
     if errors:
         return render(
-            request, "block.html", status_code=400, title=f"Blocage n° {block.id}", nav="blocks", block=block,
-            hold_choices=HOLD_CHOICES, errors=errors, values={"reason": reason, "hold_hours": hold_hours},
+            request,
+            "block.html",
+            status_code=400,
+            title=f"Blocage n° {block.id}",
+            nav="blocks",
+            block=block,
+            hold_choices=HOLD_CHOICES,
+            errors=errors,
+            values={"reason": reason, "hold_hours": hold_hours},
         )
     try:
         service.release_block(block_id, reason=reason[:400], by=user, hold_hours=hold_hours)
@@ -568,7 +603,9 @@ def logs_csv(request: Request, user: str = Depends(require_admin)) -> StreamingR
         buffer.write("\ufeff")  # BOM : Excel reconnaît l'UTF-8
         writer.writerow(_CSV_HEADER)
         for event in iter_logs(service.sessions, log_filter, tz):
-            amount = "" if event.penalty_amount is None else format(event.penalty_amount, "f").replace(".", ",")
+            amount = (
+                "" if event.penalty_amount is None else format(event.penalty_amount, "f").replace(".", ",")
+            )
             writer.writerow(
                 [
                     _csv_cell(v)
@@ -619,14 +656,22 @@ def account_save(
     new = str(data.get("new") or "")
     if new != str(data.get("confirm") or ""):
         return render(
-            request, "account.html", status_code=400, title="Mon compte", nav="account",
+            request,
+            "account.html",
+            status_code=400,
+            title="Mon compte",
+            nav="account",
             errors={"confirm": "Les deux saisies ne correspondent pas."},
         )
     try:
         change_password(service.sessions, user, current, new)
     except ValueError as exc:
         return render(
-            request, "account.html", status_code=400, title="Mon compte", nav="account",
+            request,
+            "account.html",
+            status_code=400,
+            title="Mon compte",
+            nav="account",
             errors={"new" if "nouveau" in str(exc) else "current": str(exc).capitalize() + "."},
         )
     service.store.log_event("AUTH", f"Mot de passe modifié par {user}")
