@@ -6,12 +6,17 @@ from cmic_sync.db.engines import normalize_url
 
 
 def settings(**overrides) -> Settings:
-    return Settings(_env_file=None, SOURCE_DATABASE_URL="sqlite://", APP_DATABASE_URL="sqlite://", **overrides)
+    return Settings(
+        _env_file=None, SOURCE_DATABASE_URL="sqlite://", APP_DATABASE_URL="sqlite://", **overrides
+    )
 
 
 def test_direct_neon_url_drops_the_pooler_suffix():
     pooled = "postgresql://u:p@ep-abc-123-pooler.sa-east-1.aws.neon.tech/neondb?sslmode=require"
-    assert direct_neon_url(pooled) == "postgresql://u:p@ep-abc-123.sa-east-1.aws.neon.tech/neondb?sslmode=require"
+    assert (
+        direct_neon_url(pooled)
+        == "postgresql://u:p@ep-abc-123.sa-east-1.aws.neon.tech/neondb?sslmode=require"
+    )
 
 
 def test_non_neon_urls_are_left_alone():
@@ -34,4 +39,6 @@ def test_schema_names_are_validated():
 
 
 def test_migrations_url_prefers_the_explicit_value():
-    assert settings(MIGRATIONS_DATABASE_URL="postgresql://direct/db").migrations_url == "postgresql://direct/db"
+    assert (
+        settings(MIGRATIONS_DATABASE_URL="postgresql://direct/db").migrations_url == "postgresql://direct/db"
+    )
