@@ -55,9 +55,11 @@ class ConfigStore:
         }
         return config.model_copy(update=updates)
 
-    def is_saved(self, name: str) -> bool:
+    def saved_info(self, name: str) -> tuple[datetime, str | None] | None:
+        """Date et auteur du dernier enregistrement d'une section ; None si jamais enregistrée."""
         with self._sessions() as session:
-            return session.get(AppSetting, name) is not None
+            row = session.get(AppSetting, name)
+            return (row.updated_at, row.updated_by) if row else None
 
     def save_section(
         self, name: str, section: Section, *, updated_by: str, message: str | None = None
