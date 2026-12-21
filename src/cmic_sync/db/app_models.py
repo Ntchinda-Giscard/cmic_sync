@@ -1,7 +1,7 @@
-"""Tables propres à l'intergiciel. Schéma géré par Alembic (`cmic_sync/migrations`).
+"""Tables propres à l'intergiciel, dans son fichier SQLite. Schéma géré par Alembic
+(`cmic_sync/migrations`, appliqué automatiquement au démarrage).
 
-Types choisis pour être portables PostgreSQL / MySQL / SQLite (tests) : longueurs explicites,
-pas d'ENUM natif, horodatages UTC sans fuseau.
+Montants en texte exact (`Money`), horodatages UTC sans fuseau (`UTCDateTime`).
 """
 
 from __future__ import annotations
@@ -10,10 +10,10 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import JSON, BigInteger, Boolean, Index, Integer, MetaData, Numeric, String, Text
+from sqlalchemy import JSON, BigInteger, Boolean, Index, Integer, MetaData, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
-from cmic_sync.db.types import UTCDateTime
+from cmic_sync.db.types import Money, UTCDateTime
 
 NAMING_CONVENTION = {
     "ix": "ix_%(table_name)s_%(column_0_N_name)s",
@@ -46,7 +46,7 @@ class X3Block(AppBase):
     target_key: Mapped[str] = mapped_column(String(64))
     order_numbers: Mapped[str] = mapped_column(String(1000))
     customer: Mapped[str | None] = mapped_column(String(64))
-    penalty_amount: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    penalty_amount: Mapped[Decimal | None] = mapped_column(Money())
     reason: Mapped[str] = mapped_column(String(500))
     simulated: Mapped[bool] = mapped_column(Boolean, default=False)
     blocked_at: Mapped[datetime] = mapped_column(UTCDateTime())
@@ -84,7 +84,7 @@ class EventLog(AppBase):
     event_type: Mapped[str] = mapped_column(String(32), index=True)
     order_number: Mapped[str | None] = mapped_column(String(64), index=True)
     customer: Mapped[str | None] = mapped_column(String(100))
-    penalty_amount: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    penalty_amount: Mapped[Decimal | None] = mapped_column(Money())
     message: Mapped[str] = mapped_column(String(1000))
     details: Mapped[dict[str, Any] | None] = mapped_column(JSON)
 

@@ -1,12 +1,14 @@
-"""Configuration de l'intergiciel, lue depuis les variables d'environnement (et `.env` en dev).
+"""Configuration de démarrage de l'intergiciel : variables d'environnement (et `.env` en dev).
 
-Deux bases distinctes :
-- la base *source* : l'outil de planification (MySQL en production, accès lecture seule, EF-04) ;
-- la base *applicative* : registre des blocages, anomalies et journal de l'intergiciel.
+Deux bases bien distinctes :
+- la base *source* : celle de l'outil de planification (une autre application). L'intergiciel la lit
+  en lecture seule (EF-04), ne la migre jamais et n'y écrit jamais. MySQL/MariaDB en production ;
+  en développement, la copie PostgreSQL Neon de `DATABASE_URL` (schéma `projetyous`) ;
+- la base *propre* de l'intergiciel : un fichier SQLite qu'il crée et migre lui-même
+  (`APP_DB_PATH`) : blocages posés, anomalies, journal, paramètres saisis dans l'interface, admins.
 
-En développement, les deux pointent sur la base PostgreSQL Neon de `DATABASE_URL`, chacune dans son
-propre schéma (`projetyous` et `cmic_sync`). En production MySQL, le schéma est la base de données
-indiquée dans l'URL et les paramètres `*_DB_SCHEMA` sont ignorés.
+Les paramètres métier (connexions source et X3, traitement, SMTP, destinataires) sont ensuite
+modifiables dans l'interface ; ces variables n'en sont que les valeurs initiales.
 """
 
 from __future__ import annotations
@@ -14,11 +16,11 @@ from __future__ import annotations
 import re
 from decimal import Decimal
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 
 from pydantic import AliasChoices, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from sqlalchemy import make_url
 
 _IDENTIFIER = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
 
@@ -27,19 +29,17 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
     # --- Base de l'outil de planification (source, lecture seule) ---
-    source_database_url: str = Field(validation_alias=AliasChoices("SOURCE_DATABASE_URL", "DATABASE_URL"))
+    # Facultatif : la connexion MySQL peut aussi être saisie dans l'interface (elle prime alors).
+    source_database_url: str | None = Field(
+        default=None, validation_alias=AliasChoices("SOURCE_DATABASE_URL", "DATABASE_URL")
+    )
+    # PostgreSQL (dev) uniquement : schéma où se trouve la copie des tables. Ignoré sur MySQL.
     source_db_schema: str | None = "projetyous"
 
-    # --- Base propre de l'intergiciel ---
-    app_database_url: str = Field(validation_alias=AliasChoices("APP_DATABASE_URL", "DATABASE_URL"))
-    app_db_schema: str | None = "cmic_sync"
-    # Migrations : connexion directe (non poolée) recommandée par Neon.
-    migrations_database_url: str | None = Field(
-        default=None,
-        validation_alias=AliasChoices("MIGRATIONS_DATABASE_URL", "DATABASE_URL_UNPOOLED"),
-    )
+    # --- Base propre de l'intergiciel : fichier SQLite créé au premier démarrage ---
+    app_db_path: Path = Path("data/cmic_sync.db")
 
-    # --- Traitement ---
+    # --- Traitement (valeurs initiales) ---
     sync_interval_seconds: int = Field(default=300, ge=10)
     # En simulation, aucune écriture n'est faite dans X3 ; les actions sont seulement journalisées.
     sync_dry_run: bool = True
@@ -49,7 +49,7 @@ class Settings(BaseSettings):
     # EF-08 / RG-03 : pour un client avec compte, bloquer le client (défaut) ou la commande.
     account_customer_block_target: Literal["customer", "order"] = "customer"
 
-    # --- Sage X3 (web services SOAP génériques CAdxWebServiceXmlCC) ---
+    # --- Sage X3 (web services SOAP génériques CAdxWebServiceXmlCC, valeurs initiales) ---
     x3_backend: Literal["soap", "fake"] = "fake"
     x3_url: str | None = None
     x3_pool_alias: str | None = None
@@ -87,12 +87,12 @@ class Settings(BaseSettings):
     admin_password: SecretStr | None = None
 
     @field_validator(
+        "source_database_url",
         "source_db_schema",
-        "app_db_schema",
-        "migrations_database_url",
         "x3_url",
         "x3_pool_alias",
         "x3_user",
+        "x3_password",
         "x3_block_publication",
         "penalty_max_threshold",
         "secret_key",
@@ -106,35 +106,14 @@ class Settings(BaseSettings):
             return None
         return value
 
-    @field_validator("source_db_schema", "app_db_schema")
+    @field_validator("source_db_schema")
     @classmethod
     def _valid_identifier(cls, value: str | None) -> str | None:
         if value is not None and not _IDENTIFIER.match(value):
             raise ValueError(f"nom de schéma invalide : {value!r}")
         return value
 
-    @property
-    def migrations_url(self) -> str:
-        """URL pour Alembic : explicite, sinon l'URL applicative sans le pooler Neon."""
-        if self.migrations_database_url:
-            return self.migrations_database_url
-        return direct_neon_url(self.app_database_url)
-
-    @property
-    def misc_customer_type_values(self) -> frozenset[str]:
-        return frozenset(v.strip() for v in self.x3_misc_customer_type_values.split(",") if v.strip())
-
-
-def direct_neon_url(url: str) -> str:
-    """Neon : l'hôte direct est l'hôte poolé sans le suffixe `-pooler`."""
-    parsed = make_url(url)
-    host = parsed.host or ""
-    if host.endswith(".neon.tech") and "-pooler." in host:
-        parsed = parsed.set(host=host.replace("-pooler.", ".", 1))
-        return parsed.render_as_string(hide_password=False)
-    return url
-
 
 @lru_cache
 def get_settings() -> Settings:
-    return Settings()  # type: ignore[call-arg]
+    return Settings()
