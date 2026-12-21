@@ -1,10 +1,10 @@
 """Opérations métier sur Sage X3, au-dessus du client SOAP générique.
 
-Hypothèses À VALIDER avec le consultant X3 (configurables, voir `config.py`) :
+Hypothèses À VALIDER avec le consultant X3 (modifiables dans l'interface, page « Sage X3 ») :
 - existence d'une commande et code client : `read` sur la publication `SOH`, clé `SOHNUM`,
-  client commandé `BPCORD` ; « fiche inexistante » détectée via `X3_NOT_FOUND_PATTERN` ;
-- client divers : `read` sur `BPC`, champ `BPCTYP`, valeurs `X3_MISC_CUSTOMER_TYPE_VALUES` ;
-- blocage / déblocage : sous-programme X3 publié (`X3_BLOCK_PUBLICATION`), contrat proposé dans
+  client commandé `BPCORD` ; « fiche inexistante » détectée via `not_found_pattern` ;
+- client divers : `read` sur `BPC`, champ `BPCTYP`, valeurs `misc_customer_type_values` ;
+- blocage / déblocage : sous-programme X3 publié (`block_publication`), contrat proposé dans
   `build_block_input`. X3 n'offre pas de blocage standard distinguable des blocages crédit ou
   qualité (EF-12) : le sous-programme doit poser un indicateur propre à l'intergiciel.
 """
@@ -14,8 +14,8 @@ from __future__ import annotations
 import re
 from typing import Protocol
 
-from cmic_sync.config import Settings
 from cmic_sync.domain import BlockTarget, CustomerKind, X3Order
+from cmic_sync.managed_config import X3Config
 from cmic_sync.x3.soap import X3CallContext, X3Error, X3SoapClient, build_param_xml
 
 
@@ -55,41 +55,39 @@ def build_block_input(target: BlockTarget, *, blocked: bool, reason: str) -> str
 
 
 class SoapX3Gateway:
-    def __init__(self, client: X3SoapClient, settings: Settings) -> None:
+    def __init__(self, client: X3SoapClient, config: X3Config) -> None:
         self._client = client
-        self._s = settings
-        self._not_found = re.compile(settings.x3_not_found_pattern, re.IGNORECASE)
+        self._c = config
+        self._not_found = re.compile(config.not_found_pattern, re.IGNORECASE)
 
     def ping(self) -> None:
-        result = self._client.get_description(self._s.x3_order_publication)
+        result = self._client.get_description(self._c.order_publication)
         if not result.ok:
             raise X3CallError(f"X3 répond mais en erreur : {result.error_text()}")
 
     def get_order(self, order_number: str) -> X3Order | None:
-        result = self._client.read(self._s.x3_order_publication, {self._s.x3_order_key_field: order_number})
+        result = self._client.read(self._c.order_publication, {self._c.order_key_field: order_number})
         if not result.ok:
             if self._not_found.search(result.error_text()):
                 return None
             raise X3CallError(f"lecture de la commande {order_number} : {result.error_text()}")
-        customer = result.fields().get(self._s.x3_order_customer_field) or None
+        customer = result.fields().get(self._c.order_customer_field) or None
         return X3Order(order_number=order_number, customer_code=customer)
 
     def get_customer_kind(self, customer_code: str) -> CustomerKind:
-        result = self._client.read(
-            self._s.x3_customer_publication, {self._s.x3_customer_key_field: customer_code}
-        )
+        result = self._client.read(self._c.customer_publication, {self._c.customer_key_field: customer_code})
         if not result.ok:
             raise X3CallError(f"lecture du client {customer_code} : {result.error_text()}")
-        value = result.fields().get(self._s.x3_customer_type_field, "")
-        if value in self._s.misc_customer_type_values:
+        value = result.fields().get(self._c.customer_type_field, "")
+        if value in self._c.misc_values:
             return CustomerKind.MISCELLANEOUS
         return CustomerKind.ACCOUNT
 
     def set_block(self, target: BlockTarget, *, blocked: bool, reason: str) -> None:
-        if not self._s.x3_block_publication:
-            raise X3NotConfigured("X3_BLOCK_PUBLICATION non renseigné : blocage X3 impossible")
+        if not self._c.block_publication:
+            raise X3NotConfigured("sous-programme X3 de blocage non renseigné : blocage X3 impossible")
         result = self._client.run(
-            self._s.x3_block_publication, build_block_input(target, blocked=blocked, reason=reason)
+            self._c.block_publication, build_block_input(target, blocked=blocked, reason=reason)
         )
         if not result.ok:
             action = "blocage" if blocked else "déblocage"
@@ -138,20 +136,20 @@ class FakeX3Gateway:
         return None
 
 
-def build_gateway(settings: Settings) -> X3Gateway:
-    if settings.x3_backend == "fake":
-        return FakeX3Gateway(order_pattern=settings.fake_x3_order_pattern)
-    if not settings.x3_url or not settings.x3_pool_alias:
-        raise X3NotConfigured("X3_URL et X3_POOL_ALIAS sont requis avec X3_BACKEND=soap")
+def build_gateway(config: X3Config) -> X3Gateway:
+    if config.backend == "fake":
+        return FakeX3Gateway(order_pattern=config.fake_order_pattern)
+    if not config.url or not config.pool_alias:
+        raise X3NotConfigured("URL du web service et alias du pool X3 requis (backend SOAP)")
 
-    password = settings.x3_password.get_secret_value() if settings.x3_password else ""
-    in_context = settings.x3_credentials_in_context
+    password = config.password.get_secret_value() if config.password else ""
+    in_context = config.credentials_in_context
     context = X3CallContext(
-        code_lang=settings.x3_lang,
-        pool_alias=settings.x3_pool_alias,
-        code_user=settings.x3_user if in_context else None,
+        code_lang=config.lang,
+        pool_alias=config.pool_alias,
+        code_user=config.user if in_context else None,
         password=password if in_context else None,
     )
-    auth = (settings.x3_user, password) if settings.x3_user and not in_context else None
-    client = X3SoapClient(settings.x3_url, context, auth=auth, timeout=settings.x3_timeout_seconds)
-    return SoapX3Gateway(client, settings)
+    auth = (config.user, password) if config.user and not in_context else None
+    client = X3SoapClient(config.url, context, auth=auth, timeout=config.timeout_seconds)
+    return SoapX3Gateway(client, config)
