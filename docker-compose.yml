@@ -1,0 +1,37 @@
+# Pile de test locale « comme en production » : MariaDB (outil de planification + base de
+# l'intergiciel) et le service, avec X3 simulé. Mots de passe de DÉVELOPPEMENT uniquement.
+#   docker compose up --build
+#   docker compose run --rm cmic-sync check
+services:
+  mariadb:
+    image: mariadb:10.4 # même version que le serveur de l'outil de planification (dump projetyous.sql)
+    environment:
+      MYSQL_ROOT_PASSWORD: devroot
+      MYSQL_DATABASE: projetyous
+    volumes:
+      - ./projetyous.sql:/docker-entrypoint-initdb.d/01-projetyous.sql:ro
+      - ./docker/mariadb/02-cmic-sync.sql:/docker-entrypoint-initdb.d/02-cmic-sync.sql:ro
+      - mariadb-data:/var/lib/mysql
+    ports:
+      - "127.0.0.1:3307:3306"
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-pdevroot"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  cmic-sync:
+    build: .
+    depends_on:
+      mariadb:
+        condition: service_healthy
+    environment:
+      SOURCE_DATABASE_URL: mysql+pymysql://cmic_ro:cmic_ro_dev@mariadb:3306/projetyous?charset=utf8mb4
+      APP_DATABASE_URL: mysql+pymysql://cmic_app:cmic_app_dev@mariadb:3306/cmic_sync?charset=utf8mb4
+      X3_BACKEND: fake
+      SYNC_DRY_RUN: "true"
+      SYNC_INTERVAL_SECONDS: "60"
+    restart: unless-stopped
+
+volumes:
+  mariadb-data:
