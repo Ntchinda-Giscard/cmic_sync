@@ -7,6 +7,7 @@ Règles appliquées (spécification fonctionnelle) :
 - EF-11 / RG-02 : déblocage uniquement quand la pénalité est indiquée payée ; un client n'est
   débloqué que lorsqu'il n'a plus aucune pénalité due ;
 - EF-12 : seuls les blocages du registre de l'intergiciel sont levés ;
+- EF-13 : une cible débloquée à la main n'est pas rebloquée avant la fin de la dérogation ;
 - EF-03 : une erreur source/X3 interrompt le cycle ; chaque action déjà faite est complète.
 """
 
@@ -43,6 +44,7 @@ class CycleReport:
     anomalies_resolved: int = 0
     blocks_applied: int = 0
     blocks_released: int = 0
+    blocks_held: int = 0
 
     def summary(self) -> str:
         mode = "SIMULATION" if self.dry_run else "réel"
@@ -52,6 +54,7 @@ class CycleReport:
             f"pénalités disponibles : {penalties}, anomalies ouvertes : {self.anomalies_open} "
             f"(+{self.anomalies_new} / -{self.anomalies_resolved}), "
             f"blocages : +{self.blocks_applied}, déblocages : {self.blocks_released}"
+            + (f", en dérogation : {self.blocks_held}" if self.blocks_held else "")
         )
 
 
@@ -116,9 +119,13 @@ class SyncEngine:
 
         targets = self._build_targets(by_number, found)
         active = self._store.active_blocks(simulated=self._dry_run)
+        held = self._store.held_targets()
 
         for target, state in targets.items():
             if state.has_due and self._triggered(state) and target not in active:
+                if target in held:
+                    report.blocks_held += 1
+                    continue
                 self._block(target, state)
                 report.blocks_applied += 1
 

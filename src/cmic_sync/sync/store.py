@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from cmic_sync.db.app_models import EventLog, OrderAnomaly, X3Block
@@ -20,6 +20,29 @@ from cmic_sync.domain import BlockTarget, PlanningOrder, TargetType
 
 def _now() -> datetime:
     return datetime.now(UTC)
+
+
+def new_event(
+    at: datetime,
+    event_type: str,
+    message: str,
+    *,
+    level: str = "INFO",
+    order_number: str | None = None,
+    customer: str | None = None,
+    penalty_amount: Decimal | None = None,
+    details: dict[str, Any] | None = None,
+) -> EventLog:
+    return EventLog(
+        occurred_at=at,
+        level=level,
+        event_type=event_type,
+        order_number=order_number,
+        customer=customer[:100] if customer else customer,
+        penalty_amount=penalty_amount,
+        message=message[:1000],
+        details=details,
+    )
 
 
 class SyncStore:
@@ -55,16 +78,30 @@ class SyncStore:
         penalty_amount: Decimal | None = None,
         details: dict[str, Any] | None = None,
     ) -> EventLog:
-        return EventLog(
-            occurred_at=self._clock(),
+        return new_event(
+            self._clock(),
+            event_type,
+            message,
             level=level,
-            event_type=event_type,
             order_number=order_number,
             customer=customer,
             penalty_amount=penalty_amount,
-            message=message[:1000],
             details=details,
         )
+
+    def purge_events(self, before: datetime) -> int:
+        """Rétention du journal : supprime les événements antérieurs à `before`."""
+        with self._sessions.begin() as session:
+            deleted = session.execute(delete(EventLog).where(EventLog.occurred_at < before)).rowcount
+            if deleted:
+                session.add(
+                    self._event(
+                        "PURGE",
+                        f"{deleted} événement(s) du journal antérieurs au {before:%d/%m/%Y} supprimés",
+                        details={"deleted": deleted},
+                    )
+                )
+            return deleted
 
     # --- Anomalies (EF-14, EF-15, RG-04) ---
 
@@ -132,12 +169,48 @@ class SyncStore:
                 )
             )
 
+    def unnotified_anomalies(self) -> list[OrderAnomaly]:
+        """Anomalies ouvertes pas encore signalées par email (EF-15)."""
+        with self._sessions() as session:
+            stmt = (
+                select(OrderAnomaly)
+                .where(OrderAnomaly.resolved_at.is_(None), OrderAnomaly.notified_at.is_(None))
+                .order_by(OrderAnomaly.first_seen_at, OrderAnomaly.id)
+            )
+            return list(session.scalars(stmt))
+
+    def record_digest_sent(self, anomaly_ids: list[int], recipients: list[str]) -> None:
+        now = self._clock()
+        with self._sessions.begin() as session:
+            session.execute(
+                update(OrderAnomaly).where(OrderAnomaly.id.in_(anomaly_ids)).values(notified_at=now)
+            )
+            session.add(
+                self._event(
+                    "EMAIL",
+                    f"Rapport de {len(anomaly_ids)} anomalie(s) envoyé à {', '.join(recipients)}",
+                    details={"recipients": recipients, "anomalies": len(anomaly_ids)},
+                )
+            )
+
     # --- Blocages (EF-09, EF-10, EF-12) ---
 
     def active_blocks(self, *, simulated: bool) -> dict[BlockTarget, X3Block]:
         with self._sessions() as session:
             stmt = select(X3Block).where(X3Block.released_at.is_(None), X3Block.simulated == simulated)
             return {BlockTarget(TargetType(b.target_type), b.target_key): b for b in session.scalars(stmt)}
+
+    def held_targets(self) -> set[BlockTarget]:
+        """Cibles débloquées à la main (EF-13) à ne pas rebloquer avant `hold_until`."""
+        with self._sessions() as session:
+            stmt = select(X3Block.target_type, X3Block.target_key).where(
+                X3Block.hold_until.is_not(None), X3Block.hold_until > self._clock()
+            )
+            return {BlockTarget(TargetType(t), k) for t, k in session.execute(stmt)}
+
+    def get_block(self, block_id: int) -> X3Block | None:
+        with self._sessions() as session:
+            return session.get(X3Block, block_id)
 
     def record_block(
         self,
@@ -176,21 +249,41 @@ class SyncStore:
                 )
             )
 
-    def record_release(self, block: X3Block, *, reason: str, released_by: str) -> None:
+    def record_release(
+        self,
+        block: X3Block,
+        *,
+        reason: str,
+        released_by: str,
+        hold_until: datetime | None = None,
+    ) -> bool:
+        """Lève un blocage du registre. Retourne False s'il était déjà levé (double clic, cycle)."""
         now = self._clock()
         prefix = "[SIMULATION] " if block.simulated else ""
+        manual = "manuel " if released_by != "auto" else ""
         with self._sessions.begin() as session:
-            session.execute(
+            updated = session.execute(
                 update(X3Block)
-                .where(X3Block.id == block.id)
-                .values(released_at=now, release_reason=reason[:500], released_by=released_by)
-            )
+                .where(X3Block.id == block.id, X3Block.released_at.is_(None))
+                .values(
+                    released_at=now,
+                    release_reason=reason[:500],
+                    released_by=released_by[:64],
+                    hold_until=hold_until,
+                )
+            ).rowcount
+            if not updated:
+                return False
+            details: dict[str, Any] = {"orders": block.order_numbers, "released_by": released_by}
+            if hold_until is not None:
+                details["hold_until"] = hold_until.isoformat()
             session.add(
                 self._event(
                     "UNBLOCK",
-                    f"{prefix}Déblocage {block.target_type} {block.target_key} : {reason}",
+                    f"{prefix}Déblocage {manual}{block.target_type} {block.target_key} : {reason}",
                     customer=block.customer,
                     penalty_amount=block.penalty_amount,
-                    details={"orders": block.order_numbers, "released_by": released_by},
+                    details=details,
                 )
             )
+            return True
