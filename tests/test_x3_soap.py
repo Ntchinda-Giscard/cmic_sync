@@ -3,7 +3,7 @@ import pytest
 
 from cmic_sync.domain import BlockTarget, TargetType, X3Order
 from cmic_sync.managed_config import X3Config
-from cmic_sync.x3.gateway import SoapX3Gateway, X3CallError, build_block_input
+from cmic_sync.x3.gateway import SoapX3Gateway, X3CallError, X3NotConfigured, build_block_input
 from cmic_sync.x3.soap import X3CallContext, X3SoapClient, X3SoapFault, X3TransportError
 
 NS = (
@@ -59,7 +59,8 @@ def make_client(handler, **context) -> X3SoapClient:
 
 
 def make_gateway(handler) -> SoapX3Gateway:
-    return SoapX3Gateway(make_client(handler), X3Config(backend="soap", block_publication="YPENBLK"))
+    config = X3Config(backend="soap", order_block_publication="YBLKCMD", customer_block_publication="YBLKCLI")
+    return SoapX3Gateway(make_client(handler), config)
 
 
 # --- Client SOAP ---
@@ -153,20 +154,37 @@ def test_gateway_raises_on_other_x3_errors():
 def test_block_input_follows_the_proposed_contract():
     xml = build_block_input(BlockTarget(TargetType.CUSTOMER, "CLI01"), blocked=True, reason="Due <10> & co")
     assert xml == (
-        '<PARAM><GRP ID="GRP1"><FLD NAME="YTYP">CUSTOMER</FLD><FLD NAME="YKEY">CLI01</FLD>'
+        '<PARAM><GRP ID="GRP1"><FLD NAME="YKEY">CLI01</FLD>'
         '<FLD NAME="YACT">BLOCK</FLD><FLD NAME="YREASON">Due &lt;10&gt; &amp; co</FLD></GRP></PARAM>'
     )
 
 
-def test_set_block_runs_the_configured_subprogram():
+@pytest.mark.parametrize(
+    ("target", "publication"),
+    [
+        (BlockTarget(TargetType.ORDER, "ORD-1"), "YBLKCMD"),
+        (BlockTarget(TargetType.CUSTOMER, "CLI01"), "YBLKCLI"),
+    ],
+)
+def test_orders_and_customers_use_their_own_web_service(target, publication):
     seen: dict[str, str] = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen["body"] = request.content.decode()
         return httpx.Response(200, text=response("run", '<status xsi:type="xsd:int">1</status>'))
 
-    make_gateway(handler).set_block(BlockTarget(TargetType.ORDER, "ORD-1"), blocked=False, reason="payée")
+    gateway = make_gateway(handler)
+    gateway.set_block(target, blocked=False, reason="payée")
 
+    assert gateway.block_web_service(target.type) == publication
     assert "<wss:run " in seen["body"]
-    assert '<publicName xsi:type="xsd:string">YPENBLK</publicName>' in seen["body"]
+    assert f'<publicName xsi:type="xsd:string">{publication}</publicName>' in seen["body"]
+    # Le paramètre XML voyage échappé dans <inputXml> (chaîne RPC/encoded).
+    assert f'&lt;FLD NAME="YKEY"&gt;{target.key}&lt;/FLD&gt;' in seen["body"]
     assert "UNBLOCK" in seen["body"]
+
+
+def test_missing_customer_web_service_is_reported():
+    gateway = SoapX3Gateway(make_client(lambda r: httpx.Response(500)), X3Config(backend="soap"))
+    with pytest.raises(X3NotConfigured, match="blocage des clients"):
+        gateway.set_block(BlockTarget(TargetType.CUSTOMER, "CLI01"), blocked=True, reason="due")

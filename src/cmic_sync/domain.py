@@ -29,6 +29,11 @@ class BlockTarget:
     type: TargetType
     key: str
 
+    @property
+    def of_label(self) -> str:
+        """Libellé du journal : « de la commande METAL2609BC00042 » ou « du client CLI01 »."""
+        return f"{'de la commande' if self.type is TargetType.ORDER else 'du client'} {self.key}"
+
 
 @dataclass(frozen=True, slots=True)
 class PlanningOrder:

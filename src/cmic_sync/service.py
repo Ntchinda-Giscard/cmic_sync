@@ -30,6 +30,7 @@ from cmic_sync.security import cipher_from_settings
 from cmic_sync.sync.engine import SyncEngine
 from cmic_sync.sync.store import SyncStore
 from cmic_sync.x3.gateway import X3Gateway, build_gateway
+from cmic_sync.x3.soap import X3Error
 
 log = logging.getLogger(__name__)
 
@@ -124,12 +125,31 @@ class Service:
             raise LookupError("blocage introuvable")
         if block.released_at is not None:
             raise LookupError("ce blocage est déjà levé")
+        target = BlockTarget(TargetType(block.target_type), block.target_key)
+        config = self.load_config()
+        web_service = config.x3.block_publication(target.type)
         if not block.simulated:
-            _, gateway = self.connections(self.load_config())
-            target = BlockTarget(TargetType(block.target_type), block.target_key)
-            gateway.set_block(target, blocked=False, reason=f"Déblocage manuel par {by} : {reason}")
+            _, gateway = self.connections(config)
+            try:
+                gateway.set_block(target, blocked=False, reason=f"Déblocage manuel par {by} : {reason}")
+            except X3Error as exc:
+                self.store.record_x3_failure(
+                    target,
+                    blocked=False,
+                    web_service=web_service,
+                    error=str(exc),
+                    customer=block.customer,
+                    order_numbers=[o for o in block.order_numbers.split(", ") if o],
+                    amount=block.penalty_amount,
+                    by=by,
+                    consequence="Le blocage reste actif",
+                )
+                raise
         hold_until = datetime.now(UTC) + timedelta(hours=hold_hours) if hold_hours > 0 else None
-        if not self.store.record_release(block, reason=reason, released_by=by, hold_until=hold_until):
+        released = self.store.record_release(
+            block, reason=reason, released_by=by, hold_until=hold_until, web_service=web_service
+        )
+        if not released:
             raise LookupError("ce blocage vient d'être levé par ailleurs")
         return block
 

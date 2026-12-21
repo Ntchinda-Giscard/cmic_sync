@@ -13,18 +13,33 @@ from sqlalchemy.orm import Session, sessionmaker
 from cmic_sync.db.app_models import EventLog, OrderAnomaly, X3Block
 
 EVENT_TYPES = (
+    ("CYCLE", "Cycle de traitement"),
+    ("BLOCK_ORDER", "Blocage commande"),
+    ("BLOCK_CUSTOMER", "Blocage client"),
+    ("UNBLOCK_ORDER", "Déblocage commande"),
+    ("UNBLOCK_CUSTOMER", "Déblocage client"),
+    ("X3_FAILED", "Échec web service X3"),
     ("ANOMALY", "Anomalie"),
     ("ANOMALY_RESOLVED", "Anomalie résolue"),
-    ("BLOCK", "Blocage"),
-    ("UNBLOCK", "Déblocage"),
     ("EMAIL", "Email envoyé"),
     ("EMAIL_FAILED", "Échec d'email"),
-    ("CONFIG", "Paramètres"),
     ("SERVICE", "Service"),
+    ("CONFIG", "Paramètres"),
     ("AUTH", "Connexion"),
     ("ERROR", "Erreur"),
     ("PURGE", "Purge du journal"),
 )
+# Filtres regroupant plusieurs types (valeur, libellé, types).
+TYPE_GROUPS = (
+    (
+        "X3_ACTIONS",
+        "Tous les blocages / déblocages X3",
+        ("BLOCK_ORDER", "BLOCK_CUSTOMER", "UNBLOCK_ORDER", "UNBLOCK_CUSTOMER", "X3_FAILED"),
+    ),
+    ("ORDERS", "Commandes : blocages et déblocages", ("BLOCK_ORDER", "UNBLOCK_ORDER")),
+    ("CUSTOMERS", "Clients : blocages et déblocages", ("BLOCK_CUSTOMER", "UNBLOCK_CUSTOMER")),
+)
+_GROUP_TYPES = {value: types for value, _label, types in TYPE_GROUPS}
 LEVELS = ("INFO", "WARNING", "ERROR")
 
 
@@ -115,7 +130,7 @@ class LogFilter:
         return cls(
             date_from=_parse_date(params.get("from")),
             date_to=_parse_date(params.get("to")),
-            event_type=event_type if event_type in dict(EVENT_TYPES) else None,
+            event_type=event_type if event_type in dict(EVENT_TYPES) or event_type in _GROUP_TYPES else None,
             level=level if level in LEVELS else None,
             search=(params.get("q") or "").strip()[:100] or None,
         )
@@ -137,7 +152,9 @@ class LogFilter:
             stmt = stmt.where(EventLog.occurred_at >= _local_midnight(self.date_from, tz))
         if self.date_to:
             stmt = stmt.where(EventLog.occurred_at < _local_midnight(self.date_to + timedelta(days=1), tz))
-        if self.event_type:
+        if self.event_type in _GROUP_TYPES:
+            stmt = stmt.where(EventLog.event_type.in_(_GROUP_TYPES[self.event_type]))
+        elif self.event_type:
             stmt = stmt.where(EventLog.event_type == self.event_type)
         if self.level:
             stmt = stmt.where(EventLog.level == self.level)
@@ -147,6 +164,7 @@ class LogFilter:
                 or_(
                     EventLog.order_number.icontains(term, autoescape=True),
                     EventLog.customer.icontains(term, autoescape=True),
+                    EventLog.web_service.icontains(term, autoescape=True),
                     EventLog.message.icontains(term, autoescape=True),
                 )
             )

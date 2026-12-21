@@ -24,6 +24,7 @@ from starlette.datastructures import FormData
 
 from cmic_sync.admins import admin_count, authenticate, change_password
 from cmic_sync.config_store import STATE_LAST_ALERT, STATE_LAST_CYCLE
+from cmic_sync.domain import TargetType
 from cmic_sync.managed_config import SECTIONS, AlertConfig, ManagedConfig, SmtpConfig, is_email
 from cmic_sync.notify import EmailError, send_email
 from cmic_sync.service import Service
@@ -31,6 +32,7 @@ from cmic_sync.web.forms import FORMS, SectionForm, display_values, parse_sectio
 from cmic_sync.web.queries import (
     EVENT_TYPES,
     LEVELS,
+    TYPE_GROUPS,
     LogFilter,
     dashboard_counts,
     iter_logs,
@@ -271,6 +273,22 @@ def _warnings(
             "/logs",
             "info",
         )
+    missing = [
+        label
+        for target_type, label in ((TargetType.ORDER, "des commandes"), (TargetType.CUSTOMER, "des clients"))
+        if not config.x3.block_publication(target_type)
+    ]
+    if missing:
+        consequence = (
+            "renseigner avant de quitter la simulation"
+            if config.processing.dry_run
+            else "les blocages correspondants échoueront"
+        )
+        add(
+            f"Web service X3 de blocage {' et '.join(missing)} non renseigné : {consequence}.",
+            "/settings/x3",
+            "info" if config.processing.dry_run else "error",
+        )
     if not config.smtp.configured:
         add("Serveur SMTP non configuré : le rapport d'anomalies ne peut pas être envoyé.", "/settings/smtp")
     if not config.alerts.recipients:
@@ -308,7 +326,7 @@ def service_action(
     service = get_service(request)
     worker = request.app.state.worker
     if action == "run":
-        service.store.log_event("SERVICE", f"Cycle lancé manuellement par {user}")
+        service.store.log_event("SERVICE", f"Cycle lancé manuellement par {user} depuis le tableau de bord")
         if worker is not None and worker.alive:
             worker.trigger_now()
             flash(
@@ -331,7 +349,12 @@ def service_action(
         "processing",
         config.processing.model_copy(update={"enabled": enabled}),
         updated_by=user,
-        message=f"Traitement {'démarré' if enabled else 'arrêté'} par {user}",
+        message=(
+            f"Traitement démarré par {user} : cycles automatiques réactivés"
+            if enabled
+            else f"Traitement arrêté par {user} : plus aucun cycle automatique"
+        ),
+        event_type="SERVICE",
     )
     if enabled and worker is not None:
         worker.trigger_now()
@@ -578,11 +601,30 @@ def logs(request: Request, user: str = Depends(require_admin)) -> Response:
         pages=max(1, math.ceil(total / PER_PAGE)),
         f=log_filter,
         event_types=EVENT_TYPES,
+        type_groups=TYPE_GROUPS,
         levels=LEVELS,
     )
 
 
-_CSV_HEADER = ("Date", "Niveau", "Type", "Commande", "Client", "Montant", "Message", "Détails")
+_CSV_HEADER = (
+    "Date",
+    "Niveau",
+    "Événement",
+    "Commande",
+    "Client",
+    "Web service X3",
+    "Montant",
+    "Message",
+    "Détails",
+)
+_EVENT_LABELS = dict(EVENT_TYPES)
+
+
+def _web_service_cell(event: Any) -> str:
+    if not event.web_service:
+        return ""
+    simulated = isinstance(event.details, dict) and event.details.get("simulated")
+    return f"{event.web_service} (simulation, non appelé)" if simulated else event.web_service
 
 
 def _csv_cell(value: object) -> str:
@@ -612,9 +654,10 @@ def logs_csv(request: Request, user: str = Depends(require_admin)) -> StreamingR
                     for v in (
                         event.occurred_at.astimezone(tz).strftime("%d/%m/%Y %H:%M:%S"),
                         event.level,
-                        event.event_type,
+                        _EVENT_LABELS.get(event.event_type, event.event_type),
                         event.order_number,
                         event.customer,
+                        _web_service_cell(event),
                         amount,
                         event.message,
                         "" if event.details is None else _json(event.details),

@@ -2,16 +2,26 @@
 <div class="tablewrap">
 <table class="table">
   <thead>
-    <tr><th>Date</th><th>Niveau</th><th>Type</th><th>Commande</th><th>Client</th><th class="num">Montant</th><th>Message</th></tr>
+    <tr>
+      <th>Date</th><th>Niveau</th><th>Événement</th><th>Commande</th><th>Client</th>
+      <th>Web service X3</th><th class="num">Montant</th><th>Message</th>
+    </tr>
   </thead>
   <tbody>
   {% for e in events %}
+    {% set simulated = e.details is mapping and e.details.get("simulated") %}
     <tr>
       <td class="nowrap">{{ e.occurred_at | dt }}</td>
       <td><span class="badge badge-{{ e.level | lower }}">{{ e.level }}</span></td>
-      <td class="nowrap">{{ event_labels.get(e.event_type, e.event_type) }}</td>
+      <td class="nowrap"><span class="evt evt-{{ e.event_type | lower }}">{{ event_labels.get(e.event_type, e.event_type) }}</span></td>
       <td class="mono">{{ e.order_number or "" }}</td>
       <td>{{ e.customer or "" }}</td>
+      <td class="nowrap">
+        {% if e.web_service %}
+          <span class="mono">{{ e.web_service }}</span>
+          {% if simulated %}<span class="badge badge-info" title="Simulation : web service non appelé">simulé</span>{% endif %}
+        {% endif %}
+      </td>
       <td class="num nowrap">{{ e.penalty_amount | money }}</td>
       <td>{{ e.message }}</td>
     </tr>

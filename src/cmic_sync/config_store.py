@@ -62,7 +62,13 @@ class ConfigStore:
             return (row.updated_at, row.updated_by) if row else None
 
     def save_section(
-        self, name: str, section: Section, *, updated_by: str, message: str | None = None
+        self,
+        name: str,
+        section: Section,
+        *,
+        updated_by: str,
+        message: str | None = None,
+        event_type: str = "CONFIG",
     ) -> None:
         if name not in SECTIONS or not isinstance(section, SECTIONS[name]):
             raise ValueError(f"section inconnue : {name}")
@@ -72,7 +78,7 @@ class ConfigStore:
             session.add(
                 new_event(
                     self._clock(),
-                    "CONFIG",
+                    event_type,
                     message or f"Paramètres « {name} » modifiés par {updated_by}",
                     details={"section": name, "by": updated_by},
                 )

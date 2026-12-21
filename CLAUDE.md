@@ -16,9 +16,9 @@ with the EF-xx / RG-xx ids quoted in the code: [docs/specification.md](docs/spec
     entered in the admin UI (it then wins over the env var).
 - **Our own database is a SQLite file the app creates itself** (`APP_DB_PATH`, default
   `data/cmic_sync.db`, `/data/cmic_sync.db` in Docker). It is migrated automatically at startup.
-  It holds blocks we placed, anomalies, the event log, UI settings (`app_setting`) and admins.
-  - A schema `cmic_sync` on Neon is left over from an earlier design (app DB on PostgreSQL). It is
-    no longer used.
+  The app is a middleman between the planning tool and X3; this file is its own memory: blocks it
+  placed, anomalies, the event log, UI settings (`app_setting`) and admins. Nothing of ours lives on
+  Neon (an early `cmic_sync` schema there was dropped on 2026-12-21).
 - **Prod deliverable**: a Docker container (the spec says Windows service). `cmic-sync serve` runs the
   admin UI (FastAPI, port 8080) and the processing loop in one process.
 - **Sage X3**: generic SOAP web services `CAdxWebServiceXmlCC` (RPC/encoded). Envelopes are built by
@@ -88,8 +88,13 @@ SECRET_KEY=... docker compose up --build        # MariaDB 10.4 (stand-in for the
    the engine only detects order numbers that X3 doesn't know. `config_systeme.taux_penalite=150`
    suggests the PHP tool computes penalties: get the rule or new columns from the customer.
 2. **X3 blocking mechanism**: X3 has no standard hold flag that can be told apart from credit or
-   quality holds (EF-12). Proposal: an idempotent custom X3 subprogram published as a web service
-   (`block_publication`; contract in `x3/gateway.py::build_block_input`).
+   quality holds (EF-12). Proposal: two idempotent custom X3 subprograms published as web services,
+   one for orders (`order_block_publication`) and one for customers (`customer_block_publication`),
+   same contract for both (`YKEY`, `YACT`=BLOCK|UNBLOCK, `YREASON`; see
+   `x3/gateway.py::build_block_input`). Assumed: one web service per target handles both actions.
+   The journal records which one was called (`event_log.web_service`; event types
+   `BLOCK_ORDER`/`BLOCK_CUSTOMER`/`UNBLOCK_ORDER`/`UNBLOCK_CUSTOMER`/`X3_FAILED`, plus `CYCLE`
+   and `SERVICE` for launches).
 3. **To validate on the customer's X3**: `SOH`/`SOHNUM`/`BPCORD` read, the wording of the "record not
    found" message, `BPC`/`BPCTYP` values for a miscellaneous customer, and the X3 version (V12+:
    HTTP Basic; V6: credentials in the callContext).

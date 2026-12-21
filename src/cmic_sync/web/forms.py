@@ -89,13 +89,16 @@ FORMS: dict[str, SectionForm] = {
             ),
             Field("timeout_seconds", "Délai d'attente (s)", "decimal"),
             Field(
-                "block_publication",
-                "Sous-programme de blocage",
-                help=(
-                    "Code de publication du sous-programme X3 qui pose / lève le blocage "
-                    "(à développer côté X3)."
-                ),
-                group="Objets et champs X3 (à valider avec le consultant X3)",
+                "order_block_publication",
+                "Web service de blocage des commandes",
+                help="Code de publication du sous-programme X3 qui bloque / débloque une commande.",
+                group="Web services de blocage / déblocage (à développer côté X3)",
+            ),
+            Field(
+                "customer_block_publication",
+                "Web service de blocage des clients",
+                help="Code de publication du sous-programme X3 qui bloque / débloque un client.",
+                group="Web services de blocage / déblocage (à développer côté X3)",
             ),
             Field(
                 "order_publication",

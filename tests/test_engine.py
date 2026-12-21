@@ -104,7 +104,7 @@ def test_due_penalty_blocks_the_order_of_a_miscellaneous_customer_once(sessions,
     engine.run_cycle()
 
     assert gateway.block_calls == [(order_target("ORD-1"), True)]
-    assert len(events(sessions, "BLOCK")) == 1
+    assert len(events(sessions, "BLOCK_ORDER")) == 1
 
 
 def test_paid_penalty_releases_the_order(store):
@@ -188,7 +188,7 @@ def test_dry_run_records_simulated_blocks_without_writing_to_x3(store):
     assert gateway.block_calls == [(order_target("ORD-1"), True)]
 
 
-def test_x3_failure_during_block_leaves_no_registry_entry(store):
+def test_x3_failure_during_block_leaves_no_registry_entry(sessions, store):
     class X3Down(FakeX3Gateway):
         def set_block(self, target, *, blocked, reason):
             raise X3TransportError("X3 injoignable")
@@ -199,6 +199,49 @@ def test_x3_failure_during_block_leaves_no_registry_entry(store):
     with pytest.raises(X3TransportError):
         engine.run_cycle()
     assert store.active_blocks(simulated=False) == {}
+    [failure] = events(sessions, "X3_FAILED")
+    assert (failure.level, failure.order_number) == ("ERROR", "ORD-1")
+    assert failure.message.startswith("Échec du blocage de la commande ORD-1 via le web service")
+    assert events(sessions, "BLOCK_ORDER") == []
+
+
+# --- Journal : deux web services X3, commandes et clients ---
+
+WEB_SERVICES = {TargetType.ORDER: "YBLKCMD", TargetType.CUSTOMER: "YBLKCLI"}
+
+
+def test_journal_tells_order_and_customer_blocks_apart_with_their_web_service(sessions, store):
+    gateway = FakeX3Gateway(
+        orders={"ORD-1": X3Order("ORD-1", "DIV01"), "ORD-2": X3Order("ORD-2", "CLI01")},
+        customer_kinds={"DIV01": CustomerKind.MISCELLANEOUS, "CLI01": CustomerKind.ACCOUNT},
+        web_services=WEB_SERVICES,
+    )
+    source = ListSource(line("ORD-1", status=DUE, amount="10"), line("ORD-2", status=DUE, amount="20"))
+    engine = SyncEngine(source, gateway, store, dry_run=False)
+    engine.run_cycle()
+    source.orders = [line("ORD-1", status=PAID), line("ORD-2", status=PAID)]
+    engine.run_cycle()
+
+    [order_block] = events(sessions, "BLOCK_ORDER")
+    [customer_block] = events(sessions, "BLOCK_CUSTOMER")
+    [order_unblock] = events(sessions, "UNBLOCK_ORDER")
+    [customer_unblock] = events(sessions, "UNBLOCK_CUSTOMER")
+    assert (order_block.web_service, order_block.order_number) == ("YBLKCMD", "ORD-1")
+    assert (customer_block.web_service, customer_block.customer) == ("YBLKCLI", "CLI01")
+    assert customer_block.message.startswith("Blocage du client CLI01 via le web service YBLKCLI")
+    assert order_unblock.message.startswith("Déblocage de la commande ORD-1 via le web service YBLKCMD")
+    assert customer_unblock.web_service == "YBLKCLI"
+
+
+def test_simulated_block_names_the_web_service_it_did_not_call(sessions, store):
+    gateway = FakeX3Gateway(orders={"ORD-1": X3Order("ORD-1", None)}, web_services=WEB_SERVICES)
+    SyncEngine(ListSource(line("ORD-1", status=DUE, amount="10")), gateway, store, dry_run=True).run_cycle()
+
+    [event] = events(sessions, "BLOCK_ORDER")
+    assert (event.web_service, event.details["simulated"]) == ("YBLKCMD", True)
+    assert event.message.startswith(
+        "[SIMULATION] Blocage de la commande ORD-1 (web service YBLKCMD non appelé)"
+    )
 
 
 def test_manual_release_hold_prevents_reblocking_until_it_expires(sessions):
@@ -237,7 +280,9 @@ def test_worker_logs_an_error_and_survives_when_the_source_is_down(make_service,
     service = make_service(SOURCE_DATABASE_URL=f"sqlite:///{empty.as_posix()}")
 
     assert run_once(service) is None
-    assert [e.level for e in events(service.sessions, "ERROR")] == ["ERROR"]
+    [cycle] = events(service.sessions, "CYCLE")
+    assert cycle.level == "ERROR"
+    assert cycle.message.startswith("Cycle interrompu (lancement automatique)")
     assert service.config_store.get_state(STATE_LAST_CYCLE)["ok"] is False
 
 
@@ -247,6 +292,10 @@ def test_worker_runs_a_cycle_against_the_planning_database(service):
     assert report is not None
     assert (report.rows_read, report.anomalies_new) == (2, 1)
     assert service.store.open_anomaly_numbers() == {"BC*999"}
+    [cycle] = events(service.sessions, "CYCLE")
+    assert cycle.level == "INFO"
+    assert "lancement automatique" in cycle.message
+    assert (cycle.details["rows_read"], cycle.details["anomalies_new"]) == (2, 1)
 
 
 def test_stopped_processing_skips_automatic_cycles_but_not_manual_ones(service):

@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, m
 from sqlalchemy import URL
 
 from cmic_sync.config import Settings
+from cmic_sync.domain import TargetType
 
 _EMAIL = re.compile(r"^[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+$")
 
@@ -60,7 +61,9 @@ class X3Config(Section):
     password: SecretStr | None = None
     credentials_in_context: bool = False
     timeout_seconds: float = Field(default=30.0, gt=0, le=600)
-    block_publication: str | None = None
+    # Deux web services de blocage / déblocage distincts : commandes et clients.
+    order_block_publication: str | None = None
+    customer_block_publication: str | None = None
     order_publication: str = "SOH"
     order_key_field: str = "SOHNUM"
     order_customer_field: str = "BPCORD"
@@ -79,6 +82,11 @@ class X3Config(Section):
         except re.error as exc:
             raise ValueError(f"expression régulière invalide ({exc})") from exc
         return value
+
+    def block_publication(self, target_type: TargetType) -> str | None:
+        if target_type is TargetType.ORDER:
+            return self.order_block_publication
+        return self.customer_block_publication
 
     @property
     def misc_values(self) -> frozenset[str]:
@@ -180,7 +188,8 @@ class ManagedConfig(BaseModel):
                 password=s.x3_password,
                 credentials_in_context=s.x3_credentials_in_context,
                 timeout_seconds=s.x3_timeout_seconds,
-                block_publication=s.x3_block_publication,
+                order_block_publication=s.x3_order_block_publication,
+                customer_block_publication=s.x3_customer_block_publication,
                 order_publication=s.x3_order_publication,
                 order_key_field=s.x3_order_key_field,
                 order_customer_field=s.x3_order_customer_field,

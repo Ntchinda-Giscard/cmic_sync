@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy.exc import SQLAlchemyError
@@ -41,31 +42,48 @@ def run_once(service: Service, *, force: bool = False, trigger: str = "auto") ->
         return None
 
     started = datetime.now(UTC)
+    launch = "lancement manuel" if trigger == "manuel" else "lancement automatique"
     report: CycleReport | None = None
     error: str | None = None
     try:
         report = service.sync_engine(config).run_cycle()
     except (SourceUnavailable, X3Error, SQLAlchemyError) as exc:
-        error = f"Cycle interrompu : {exc}"
+        error = f"Cycle interrompu ({launch}) : {exc}"
         log.error(error)
-        _record_error(service, error, exc)
+        _record_error(service, error, exc, event_type="CYCLE")
     except Exception as exc:  # bug inattendu : le service doit continuer de tourner
-        error = f"Erreur inattendue : {exc!r}"
+        error = f"Cycle interrompu ({launch}) par une erreur inattendue : {exc!r}"
         log.exception("Erreur inattendue pendant le cycle")
-        _record_error(service, error, exc)
+        _record_error(service, error, exc, event_type="CYCLE")
     else:
         log.info(report.summary())
+        _record_cycle(service, report, started, trigger, launch)
 
     _save_cycle_state(service, started, report, error, trigger)
     _after_cycle(service, config)
     return report
 
 
-def _record_error(service: Service, message: str, exc: BaseException) -> None:
+def _record_error(service: Service, message: str, exc: BaseException, *, event_type: str = "ERROR") -> None:
     try:
-        service.store.log_event("ERROR", message, level="ERROR", details={"type": type(exc).__name__})
+        service.store.log_event(event_type, message, level="ERROR", details={"type": type(exc).__name__})
     except Exception:  # base propre elle-même indisponible : le log console suffit
         log.warning("Impossible d'écrire l'erreur dans le journal applicatif")
+
+
+def _record_cycle(
+    service: Service, report: CycleReport, started: datetime, trigger: str, launch: str
+) -> None:
+    """Une ligne de journal par cycle : ce qui a été lancé et ce qu'il a fait."""
+    try:
+        duration = round((datetime.now(UTC) - started).total_seconds(), 1)
+        service.store.log_event(
+            "CYCLE",
+            f"{report.summary()} ({launch}, {duration} s)",
+            details={**asdict(report), "trigger": trigger, "duration_seconds": duration},
+        )
+    except Exception:
+        log.warning("Impossible d'écrire le cycle dans le journal applicatif", exc_info=True)
 
 
 def _save_cycle_state(
@@ -141,6 +159,7 @@ class WorkerLoop:
 
     def run_forever(self) -> None:
         log.info("Boucle de traitement démarrée")
+        self._log_service("Intergiciel démarré : cycles automatiques lancés à intervalle régulier")
         while not self._stop.is_set():
             force, self._force = self._force, False
             started = time.monotonic()
@@ -150,6 +169,13 @@ class WorkerLoop:
             self._wake.wait(max(1.0, interval - (time.monotonic() - started)))
             self._wake.clear()
         log.info("Boucle de traitement arrêtée")
+        self._log_service("Intergiciel arrêté : plus aucun cycle automatique")
+
+    def _log_service(self, message: str) -> None:
+        try:
+            self._service.store.log_event("SERVICE", message)
+        except Exception:
+            log.warning("Impossible d'écrire dans le journal applicatif", exc_info=True)
 
     def _interval(self) -> float:
         try:

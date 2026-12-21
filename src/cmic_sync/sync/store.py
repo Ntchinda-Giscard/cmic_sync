@@ -22,6 +22,26 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
+X3_FAILED = "X3_FAILED"
+
+
+def block_event_type(target_type: TargetType, *, blocked: bool) -> str:
+    """BLOCK_ORDER, BLOCK_CUSTOMER, UNBLOCK_ORDER ou UNBLOCK_CUSTOMER."""
+    return f"{'BLOCK' if blocked else 'UNBLOCK'}_{target_type.value}"
+
+
+def _web_service_text(web_service: str | None, simulated: bool) -> str:
+    if simulated:
+        return f"(web service {web_service} non appelé)" if web_service else "(web service non renseigné)"
+    return f"via le web service {web_service or '(non renseigné)'}"
+
+
+def _order_column(target: BlockTarget, order_numbers: list[str]) -> str | None:
+    if target.type is TargetType.ORDER:
+        return target.key
+    return order_numbers[0] if len(order_numbers) == 1 else None
+
+
 def new_event(
     at: datetime,
     event_type: str,
@@ -31,15 +51,17 @@ def new_event(
     order_number: str | None = None,
     customer: str | None = None,
     penalty_amount: Decimal | None = None,
+    web_service: str | None = None,
     details: dict[str, Any] | None = None,
 ) -> EventLog:
     return EventLog(
         occurred_at=at,
         level=level,
         event_type=event_type,
-        order_number=order_number,
+        order_number=order_number[:64] if order_number else order_number,
         customer=customer[:100] if customer else customer,
         penalty_amount=penalty_amount,
+        web_service=web_service[:64] if web_service else web_service,
         message=message[:1000],
         details=details,
     )
@@ -61,21 +83,33 @@ class SyncStore:
         order_number: str | None = None,
         customer: str | None = None,
         penalty_amount: Decimal | None = None,
+        web_service: str | None = None,
         details: dict[str, Any] | None = None,
     ) -> None:
         with self._sessions.begin() as session:
             session.add(
-                self._event(event_type, message, level, order_number, customer, penalty_amount, details)
+                self._event(
+                    event_type,
+                    message,
+                    level=level,
+                    order_number=order_number,
+                    customer=customer,
+                    penalty_amount=penalty_amount,
+                    web_service=web_service,
+                    details=details,
+                )
             )
 
     def _event(
         self,
         event_type: str,
         message: str,
+        *,
         level: str = "INFO",
         order_number: str | None = None,
         customer: str | None = None,
         penalty_amount: Decimal | None = None,
+        web_service: str | None = None,
         details: dict[str, Any] | None = None,
     ) -> EventLog:
         return new_event(
@@ -86,6 +120,7 @@ class SyncStore:
             order_number=order_number,
             customer=customer,
             penalty_amount=penalty_amount,
+            web_service=web_service,
             details=details,
         )
 
@@ -221,10 +256,12 @@ class SyncStore:
         amount: Decimal,
         reason: str,
         simulated: bool,
+        web_service: str | None = None,
     ) -> None:
         now = self._clock()
         joined = ", ".join(order_numbers)
         prefix = "[SIMULATION] " if simulated else ""
+        ws_text = _web_service_text(web_service, simulated)
         with self._sessions.begin() as session:
             session.add(
                 X3Block(
@@ -240,12 +277,19 @@ class SyncStore:
             )
             session.add(
                 self._event(
-                    "BLOCK",
-                    f"{prefix}Blocage {target.type} {target.key} : {reason}",
-                    order_number=order_numbers[0] if len(order_numbers) == 1 else None,
+                    block_event_type(target.type, blocked=True),
+                    f"{prefix}Blocage {target.of_label} {ws_text} : {reason}",
+                    order_number=_order_column(target, order_numbers),
                     customer=customer,
                     penalty_amount=amount,
-                    details={"orders": order_numbers, "simulated": simulated},
+                    web_service=web_service,
+                    details={
+                        "action": "BLOCK",
+                        "target_type": target.type.value,
+                        "target_key": target.key,
+                        "orders": order_numbers,
+                        "simulated": simulated,
+                    },
                 )
             )
 
@@ -256,11 +300,15 @@ class SyncStore:
         reason: str,
         released_by: str,
         hold_until: datetime | None = None,
+        web_service: str | None = None,
     ) -> bool:
         """Lève un blocage du registre. Retourne False s'il était déjà levé (double clic, cycle)."""
         now = self._clock()
+        target = BlockTarget(TargetType(block.target_type), block.target_key)
+        orders = [o for o in block.order_numbers.split(", ") if o]
         prefix = "[SIMULATION] " if block.simulated else ""
         manual = "manuel " if released_by != "auto" else ""
+        by = f" par {released_by}" if released_by != "auto" else ""
         with self._sessions.begin() as session:
             updated = session.execute(
                 update(X3Block)
@@ -274,16 +322,61 @@ class SyncStore:
             ).rowcount
             if not updated:
                 return False
-            details: dict[str, Any] = {"orders": block.order_numbers, "released_by": released_by}
+            details: dict[str, Any] = {
+                "action": "UNBLOCK",
+                "target_type": target.type.value,
+                "target_key": target.key,
+                "orders": orders,
+                "simulated": block.simulated,
+                "released_by": released_by,
+            }
             if hold_until is not None:
                 details["hold_until"] = hold_until.isoformat()
+            ws_text = _web_service_text(web_service, block.simulated)
             session.add(
                 self._event(
-                    "UNBLOCK",
-                    f"{prefix}Déblocage {manual}{block.target_type} {block.target_key} : {reason}",
+                    block_event_type(target.type, blocked=False),
+                    f"{prefix}Déblocage {manual}{target.of_label}{by} {ws_text} : {reason}",
+                    order_number=_order_column(target, orders),
                     customer=block.customer,
                     penalty_amount=block.penalty_amount,
+                    web_service=web_service,
                     details=details,
                 )
             )
             return True
+
+    def record_x3_failure(
+        self,
+        target: BlockTarget,
+        *,
+        blocked: bool,
+        web_service: str | None,
+        error: str,
+        customer: str | None = None,
+        order_numbers: list[str] | None = None,
+        amount: Decimal | None = None,
+        by: str = "auto",
+        consequence: str = "",
+    ) -> None:
+        """X3 a refusé (ou n'a pas reçu) un blocage / déblocage : rien n'est noté dans le registre."""
+        action = "blocage" if blocked else "déblocage"
+        manual = f" (demandé par {by})" if by != "auto" else ""
+        self.log_event(
+            X3_FAILED,
+            f"Échec du {action} {target.of_label}{manual} via le web service "
+            f"{web_service or '(non renseigné)'} : {error}" + (f". {consequence}" if consequence else ""),
+            level="ERROR",
+            order_number=_order_column(target, order_numbers or []),
+            customer=customer,
+            penalty_amount=amount,
+            web_service=web_service,
+            details={
+                "action": "BLOCK" if blocked else "UNBLOCK",
+                "target_type": target.type.value,
+                "target_key": target.key,
+                "orders": order_numbers or [],
+                "by": by,
+                "error": error,
+            },
+        )

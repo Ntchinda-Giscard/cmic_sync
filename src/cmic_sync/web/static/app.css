@@ -120,6 +120,13 @@ a.tile:hover { border-color: var(--accent); color: inherit; }
 .badge-warning { background: var(--warn-soft); color: var(--warn); }
 .badge-error { background: var(--error-soft); color: var(--error); }
 
+/* --- Types d'événements du journal --- */
+.evt { font-weight: 600; }
+.evt-block_order, .evt-block_customer { color: var(--error); }
+.evt-unblock_order, .evt-unblock_customer { color: var(--ok); }
+.evt-x3_failed, .evt-email_failed { color: var(--error); text-decoration: underline dotted; }
+.evt-cycle, .evt-service { color: var(--accent); }
+
 /* --- Tableaux --- */
 .tablewrap { overflow-x: auto; }
 .table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }

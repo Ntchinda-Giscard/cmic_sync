@@ -244,6 +244,7 @@ def test_manual_release_records_who_and_holds_the_target(admin, service):
 
     released = service.store.get_block(block.id)
     assert (released.released_by, released.release_reason) == ("admin", "Paiement reçu par virement")
+    assert "Déblocage manuel de la commande METAL2609BC00001 par admin" in admin.get("/logs?type=ORDERS").text
     assert released.hold_until is not None
     assert BlockTarget(TargetType.ORDER, "METAL2609BC00001") in service.store.held_targets()
 
@@ -255,8 +256,45 @@ def test_log_filters_and_csv_export(admin, service):
     service.store.log_event("ANOMALY", "Numéro piégé", order_number="=HYPERLINK(1)", level="WARNING")
 
     assert "Numéro piégé" in admin.get("/logs?type=ANOMALY&q=HYPERLINK").text
-    assert "Numéro piégé" not in admin.get("/logs?type=BLOCK").text
+    assert "Numéro piégé" not in admin.get("/logs?type=BLOCK_ORDER").text
 
     csv_text = admin.get("/logs.csv?type=ANOMALY").text
-    assert csv_text.startswith("\ufeffDate;Niveau;Type")
+    assert csv_text.startswith("\ufeffDate;Niveau;Événement;Commande;Client;Web service X3")
     assert "'=HYPERLINK(1)" in csv_text
+
+
+def test_journal_shows_order_and_customer_blocks_with_their_web_service(admin, service):
+    service.store.record_block(
+        BlockTarget(TargetType.CUSTOMER, "CLI01"),
+        order_numbers=["ORD-1", "ORD-2"],
+        customer="CLI01",
+        amount=Decimal("300"),
+        reason="Pénalité due",
+        simulated=False,
+        web_service="YBLKCLI",
+    )
+    service.store.record_block(
+        BlockTarget(TargetType.ORDER, "ORD-9"),
+        order_numbers=["ORD-9"],
+        customer="DIV01",
+        amount=Decimal("10"),
+        reason="Pénalité due",
+        simulated=True,
+        web_service="YBLKCMD",
+    )
+
+    page = admin.get("/logs?type=X3_ACTIONS").text
+    assert '<span class="evt evt-block_customer">Blocage client</span>' in page
+    assert '<span class="evt evt-block_order">Blocage commande</span>' in page
+    assert "YBLKCLI" in page and "YBLKCMD" in page and ">simulé<" in page
+
+    customers_only = admin.get("/logs?type=CUSTOMERS").text
+    assert "evt-block_customer" in customers_only and "evt-block_order" not in customers_only
+
+    csv_text = admin.get("/logs.csv?type=X3_ACTIONS").text
+    assert ";Blocage client;" in csv_text
+    assert "YBLKCMD (simulation, non appelé)" in csv_text
+
+
+def test_dashboard_warns_when_a_block_web_service_is_missing(admin):
+    assert "Web service X3 de blocage des commandes et des clients non renseigné" in admin.get("/").text

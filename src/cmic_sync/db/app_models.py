@@ -85,6 +85,8 @@ class EventLog(AppBase):
     order_number: Mapped[str | None] = mapped_column(String(64), index=True)
     customer: Mapped[str | None] = mapped_column(String(100))
     penalty_amount: Mapped[Decimal | None] = mapped_column(Money())
+    # Web service X3 appelé (ou qui l'aurait été en simulation) pour un blocage / déblocage.
+    web_service: Mapped[str | None] = mapped_column(String(64))
     message: Mapped[str] = mapped_column(String(1000))
     details: Mapped[dict[str, Any] | None] = mapped_column(JSON)
 

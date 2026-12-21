@@ -1,14 +1,16 @@
 from pathlib import Path
 
 import pytest
+from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.runtime.migration import MigrationContext
 from pydantic import ValidationError
+from sqlalchemy import text
 
 from cmic_sync.config import Settings
 from cmic_sync.db.app_models import AppBase
-from cmic_sync.db.engines import normalize_url
-from cmic_sync.db.migrate import current_revision, head_revision
+from cmic_sync.db.engines import build_sqlite_engine, normalize_url
+from cmic_sync.db.migrate import alembic_config, current_revision, head_revision
 
 
 def settings(**overrides) -> Settings:
@@ -48,3 +50,23 @@ def test_migrations_match_the_models(service):
 def test_migrating_twice_is_harmless(service):
     service.migrate()
     assert current_revision(service.app_engine) == head_revision()
+
+
+def test_migration_0002_renames_generic_block_events(tmp_path):
+    engine = build_sqlite_engine(tmp_path / "ancienne.db")
+    config = alembic_config()
+    with engine.begin() as connection:
+        config.attributes["connection"] = connection
+        command.upgrade(config, "0001")
+        connection.execute(
+            text(
+                "INSERT INTO event_log (occurred_at, level, event_type, message) VALUES "
+                "('2026-12-01 08:00:00', 'INFO', 'BLOCK', 'Blocage CUSTOMER CLI01 : due'), "
+                "('2026-12-01 08:00:00', 'INFO', 'UNBLOCK', '[SIMULATION] Déblocage manuel ORDER O1 : ok'), "
+                "('2026-12-01 08:00:00', 'ERROR', 'ERROR', 'Cycle interrompu : MySQL injoignable')"
+            )
+        )
+        command.upgrade(config, "head")
+        types = connection.execute(text("SELECT event_type FROM event_log ORDER BY id")).scalars().all()
+    engine.dispose()
+    assert types == ["BLOCK_CUSTOMER", "UNBLOCK_ORDER", "CYCLE"]

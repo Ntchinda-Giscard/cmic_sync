@@ -14,12 +14,19 @@
     <input type="date" id="to" name="to" value="{{ f.date_to.isoformat() if f.date_to else '' }}">
   </div>
   <div class="field">
-    <label for="type">Type</label>
+    <label for="type">Événement</label>
     <select id="type" name="type">
       <option value="">Tous</option>
-      {% for value, label in event_types %}
-      <option value="{{ value }}" {% if f.event_type == value %}selected{% endif %}>{{ label }}</option>
-      {% endfor %}
+      <optgroup label="Regroupements">
+        {% for value, label, _types in type_groups %}
+        <option value="{{ value }}" {% if f.event_type == value %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </optgroup>
+      <optgroup label="Types">
+        {% for value, label in event_types %}
+        <option value="{{ value }}" {% if f.event_type == value %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </optgroup>
     </select>
   </div>
   <div class="field">
@@ -32,7 +39,7 @@
     </select>
   </div>
   <div class="field field-grow">
-    <label for="q">N° de commande, client ou texte</label>
+    <label for="q">N° de commande, client, web service ou texte</label>
     <input id="q" name="q" value="{{ f.search or '' }}">
   </div>
   <div class="filteractions">

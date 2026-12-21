@@ -32,7 +32,14 @@ processus.
 - **Blocages** : blocages actifs et levés ; déblocage manuel avec motif obligatoire et dérogation
   (pas de reblocage automatique pendant 24 h à 30 jours), journalisé avec le nom de l'administrateur.
 - **Anomalies** : numéros de commande inconnus d'X3, avec date de signalement par email.
-- **Journal** : filtres (dates, type, niveau, texte) et export CSV (Excel, séparateur `;`).
+- **Journal** : ce qui a été lancé et ce qui a été fait dans X3.
+  - une ligne par cycle (lancement automatique ou manuel, chiffres, durée) et par démarrage / arrêt
+    du traitement ;
+  - « Blocage commande », « Blocage client », « Déblocage commande », « Déblocage client », avec le
+    web service X3 appelé (ou « simulé » : non appelé en mode simulation) ;
+  - « Échec web service X3 » quand X3 refuse ou ne répond pas ;
+  - filtres (dates, type ou regroupement « commandes » / « clients », niveau, texte) et export CSV
+    (Excel, séparateur `;`).
 
 Rapport d'anomalies par email (EF-15 à EF-18) : envoyé aux personnes désignées à chaque cycle, au plus
 une fois par heure ou une fois par jour ; chaque anomalie n'est signalée qu'une fois ; un échec d'envoi
@@ -90,8 +97,11 @@ elle est joignable depuis le conteneur via `host.docker.internal`. Derrière HTT
    dû/payé, ni date de paiement, ni type de client (EF-05). Sans ces données, l'intergiciel ne fait
    que détecter les numéros de commande inconnus d'X3. Il faut obtenir la règle de calcul (cf.
    `config_systeme.taux_penalite`) ou des colonnes supplémentaires dans l'outil de planification.
-2. **Mécanisme de blocage X3** : proposer un sous-programme X3 publié en web service, idempotent, qui
-   pose un indicateur propre à l'intergiciel (pour ne jamais toucher aux blocages crédit/qualité,
-   EF-12). Contrat proposé : `build_block_input` dans `src/cmic_sync/x3/gateway.py`.
+2. **Mécanisme de blocage X3** : deux sous-programmes X3 publiés en web services, idempotents, qui
+   posent un indicateur propre à l'intergiciel (pour ne jamais toucher aux blocages crédit/qualité,
+   EF-12) : un pour les commandes, un pour les clients (Paramètres › Sage X3, ou
+   `X3_ORDER_BLOCK_PUBLICATION` / `X3_CUSTOMER_BLOCK_PUBLICATION`). Contrat proposé, le même pour les
+   deux (`YKEY`, `YACT` = `BLOCK` ou `UNBLOCK`, `YREASON`) : `build_block_input` dans
+   `src/cmic_sync/x3/gateway.py`. Hypothèse : chaque web service fait le blocage et le déblocage.
 3. **Paramètres X3** : version (V12+ ou V6), pool, publications `SOH` / `BPC`, champ et valeurs
    identifiant un client divers, libellé du message « fiche inexistante ».

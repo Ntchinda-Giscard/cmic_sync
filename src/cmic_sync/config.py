@@ -67,8 +67,10 @@ class Settings(BaseSettings):
     x3_customer_type_field: str = "BPCTYP"
     # Valeurs du champ type client signifiant « client divers » (séparées par des virgules).
     x3_misc_customer_type_values: str = "2"
-    # Sous-programme X3 publié qui pose / lève le blocage (à développer côté X3).
-    x3_block_publication: str | None = None
+    # Web services X3 (sous-programmes publiés, à développer côté X3) qui posent / lèvent le blocage :
+    # l'un pour les commandes, l'autre pour les clients.
+    x3_order_block_publication: str | None = None
+    x3_customer_block_publication: str | None = None
     x3_not_found_pattern: str = r"inexistant|n'existe pas|introuvable|does not exist|not found"
     # Backend « fake » : une commande existe si son numéro respecte ce format.
     fake_x3_order_pattern: str = r"^(METAL|PFMET)\d{4}BC\d{5}$"
@@ -93,7 +95,8 @@ class Settings(BaseSettings):
         "x3_pool_alias",
         "x3_user",
         "x3_password",
-        "x3_block_publication",
+        "x3_order_block_publication",
+        "x3_customer_block_publication",
         "penalty_max_threshold",
         "secret_key",
         "admin_username",

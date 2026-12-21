@@ -29,6 +29,7 @@ from cmic_sync.domain import (
 from cmic_sync.planning.source import PlanningSource
 from cmic_sync.sync.store import SyncStore
 from cmic_sync.x3.gateway import X3Gateway
+from cmic_sync.x3.soap import X3Error
 
 RELEASE_REASON = "Pénalité payée dans l'outil de planification"
 
@@ -204,9 +205,23 @@ class SyncEngine:
         reason = (
             f"Pénalité d'enlèvement due : {state.due_amount} (commande(s) {', '.join(state.order_numbers)})"
         )
+        web_service = self._gateway.block_web_service(target.type)
         # X3 d'abord : si l'appel échoue, rien n'est enregistré et le cycle suivant réessaie.
         if not self._dry_run:
-            self._gateway.set_block(target, blocked=True, reason=reason)
+            try:
+                self._gateway.set_block(target, blocked=True, reason=reason)
+            except X3Error as exc:
+                self._store.record_x3_failure(
+                    target,
+                    blocked=True,
+                    web_service=web_service,
+                    error=str(exc),
+                    customer=state.customer,
+                    order_numbers=state.order_numbers,
+                    amount=state.due_amount,
+                    consequence="Rien n'est enregistré ; nouvel essai au prochain cycle",
+                )
+                raise
         self._store.record_block(
             target,
             order_numbers=state.order_numbers,
@@ -214,9 +229,24 @@ class SyncEngine:
             amount=state.due_amount,
             reason=reason,
             simulated=self._dry_run,
+            web_service=web_service,
         )
 
     def _release(self, target: BlockTarget, block: X3Block) -> None:
+        web_service = self._gateway.block_web_service(target.type)
         if not self._dry_run:
-            self._gateway.set_block(target, blocked=False, reason=RELEASE_REASON)
-        self._store.record_release(block, reason=RELEASE_REASON, released_by="auto")
+            try:
+                self._gateway.set_block(target, blocked=False, reason=RELEASE_REASON)
+            except X3Error as exc:
+                self._store.record_x3_failure(
+                    target,
+                    blocked=False,
+                    web_service=web_service,
+                    error=str(exc),
+                    customer=block.customer,
+                    order_numbers=[o for o in block.order_numbers.split(", ") if o],
+                    amount=block.penalty_amount,
+                    consequence="Le blocage reste actif ; nouvel essai au prochain cycle",
+                )
+                raise
+        self._store.record_release(block, reason=RELEASE_REASON, released_by="auto", web_service=web_service)
