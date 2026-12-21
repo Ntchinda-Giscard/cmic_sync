@@ -1,61 +1,88 @@
 # cmic-sync : intergiciel de pénalités d'enlèvement (Sage X3)
 
-Service en arrière-plan qui lit l'outil de planification des enlèvements (base MySQL/MariaDB, en
-lecture seule) et, tant qu'une pénalité d'enlèvement est due, bloque dans Sage X3 la commande (client
-divers) ou le client (client avec compte), puis débloque une fois la pénalité payée. Il signale aussi
-les numéros de commande introuvables dans X3.
+Service qui lit l'outil de planification des enlèvements (une autre application, base MySQL/MariaDB
+`projetyous`, en lecture seule) et, tant qu'une pénalité d'enlèvement est due, bloque dans Sage X3 la
+commande (client divers) ou le client (client avec compte), puis débloque une fois la pénalité payée.
+Il signale aussi par email les numéros de commande introuvables dans X3. Une interface web
+d'administration permet de tout régler et de suivre l'activité.
 
 Spécification fonctionnelle : [docs/specification.md](docs/specification.md).
+
+## Architecture
+
+| Base | Rôle | Développement | Production |
+|---|---|---|---|
+| Outil de planification (`projetyous`) | Autre application, **lue seulement** | Copie PostgreSQL Neon (`DATABASE_URL`, schéma `projetyous`) | MySQL/MariaDB du client, compte en lecture seule |
+| Intergiciel | Blocages posés, anomalies, journal, paramètres, administrateurs | Fichier SQLite `data/cmic_sync.db` | Fichier SQLite `/data/cmic_sync.db` (volume Docker) |
+
+L'intergiciel crée et met à jour sa base SQLite lui-même au démarrage ; il ne migre et n'écrit jamais
+dans la base de l'outil de planification.
+
+## Interface d'administration
+
+`cmic-sync serve` lance l'interface (http://127.0.0.1:8080 par défaut) et le traitement dans le même
+processus.
+
+- **Tableau de bord** : état du traitement, dernier cycle, blocages et anomalies en cours, points
+  d'attention ; démarrer / arrêter le traitement, exécuter un cycle immédiatement.
+- **Paramètres** : base de l'outil de planification, Sage X3, traitement (intervalle, simulation,
+  déclencheur, cible du blocage, durée de conservation du journal), serveur SMTP, personnes désignées.
+  Chaque connexion a un bouton de test (connexion à la base, appel X3, email de test). Les mots de
+  passe sont chiffrés en base avec `SECRET_KEY` (EF-20).
+- **Blocages** : blocages actifs et levés ; déblocage manuel avec motif obligatoire et dérogation
+  (pas de reblocage automatique pendant 24 h à 30 jours), journalisé avec le nom de l'administrateur.
+- **Anomalies** : numéros de commande inconnus d'X3, avec date de signalement par email.
+- **Journal** : filtres (dates, type, niveau, texte) et export CSV (Excel, séparateur `;`).
+
+Rapport d'anomalies par email (EF-15 à EF-18) : envoyé aux personnes désignées à chaque cycle, au plus
+une fois par heure ou une fois par jour ; chaque anomalie n'est signalée qu'une fois ; un échec d'envoi
+est réessayé, journalisé et n'arrête pas le traitement.
 
 ## Développement
 
 Prérequis : [uv](https://docs.astral.sh/uv/), Python 3.13 (installé par uv si besoin), et un fichier
-`.env` contenant `DATABASE_URL` (PostgreSQL Neon ; voir `.env.example`).
+`.env` contenant `DATABASE_URL` (copie Neon de l'outil de planification) et `SECRET_KEY` (voir
+`.env.example`).
 
 ```bash
 uv sync
-uv run cmic-sync migrate                                  # tables de l'intergiciel (schéma cmic_sync)
-uv run cmic-sync dev-load-source projetyous.sql --reset   # copie de l'outil de planification (schéma projetyous)
-uv run cmic-sync check                                    # teste base source, base applicative et X3
-uv run cmic-sync once                                     # un cycle de traitement
+uv run cmic-sync gen-secret                               # valeur pour SECRET_KEY dans .env
+uv run cmic-sync dev-load-source projetyous.sql --reset   # copie de l'outil de planification sur Neon
+uv run cmic-sync create-admin admin                       # premier administrateur (mot de passe demandé)
+uv run cmic-sync serve                                    # interface + traitement : http://127.0.0.1:8080
 uv run pytest
 ```
 
 En développement, X3 est simulé (`X3_BACKEND=fake` : une commande « existe » si son numéro a le format
-`METAL|PFMET` + `AAMM` + `BC` + 5 chiffres) et le mode simulation est actif (`SYNC_DRY_RUN=true`).
+`METAL|PFMET` + `AAMM` + `BC` + 5 chiffres) et le mode simulation est actif (`SYNC_DRY_RUN=true`) ;
+les deux se changent dans l'interface.
 
 ## Commandes
 
 | Commande | Rôle |
 |---|---|
-| `cmic-sync check` | Teste les connexions (base source, base applicative, X3) |
-| `cmic-sync migrate` | Applique les migrations de la base applicative |
+| `cmic-sync serve [--host H] [--port P] [--no-worker]` | Interface d'administration + traitement |
+| `cmic-sync run` | Traitement seul, sans interface |
 | `cmic-sync once` | Exécute un seul cycle |
-| `cmic-sync run [--migrate]` | Lance le service : un cycle toutes les `SYNC_INTERVAL_SECONDS` |
+| `cmic-sync check` | Teste base de l'intergiciel, base source et X3 |
+| `cmic-sync create-admin NOM [--password-stdin]` | Crée un administrateur ou change son mot de passe |
+| `cmic-sync gen-secret` | Génère une valeur pour `SECRET_KEY` |
+| `cmic-sync migrate` | Crée ou met à jour la base SQLite (fait aussi au démarrage) |
 | `cmic-sync dev-load-source DUMP [--reset]` | [dev] Charge un dump MySQL dans PostgreSQL |
-
-## Bases de données
-
-| Base | Dev | Production |
-|---|---|---|
-| Outil de planification (source, lecture seule) | Neon, schéma `projetyous` | MariaDB/MySQL du client, compte en lecture seule |
-| Intergiciel (blocages, anomalies, journal) | Neon, schéma `cmic_sync` | MySQL/MariaDB, base `cmic_sync` |
-
-Le code est identique pour PostgreSQL et MySQL : seules les URL changent (`SOURCE_DATABASE_URL`,
-`APP_DATABASE_URL`).
 
 ## Docker
 
 ```bash
-docker compose up --build                  # MariaDB 10.4 (dump chargé) + service, X3 simulé
-docker compose run --rm cmic-sync check
+SECRET_KEY=$(uv run cmic-sync gen-secret) docker compose up --build   # MariaDB 10.4 (dump) + intergiciel
+docker compose exec cmic-sync cmic-sync create-admin admin
 ```
 
-L'image lance `cmic-sync run --migrate`. En production, renseigner au minimum `SOURCE_DATABASE_URL`,
-`APP_DATABASE_URL`, `X3_BACKEND=soap`, `X3_URL`, `X3_POOL_ALIAS`, `X3_USER`, `X3_PASSWORD`,
-`X3_BLOCK_PUBLICATION`, puis `SYNC_DRY_RUN=false` une fois la recette faite. Si la base de l'outil de
-planification tourne sur l'hôte Windows (XAMPP), elle est joignable depuis le conteneur via
-`host.docker.internal`.
+L'image lance `cmic-sync serve` sur le port 8080 ; la base SQLite est dans le volume `/data` (à
+sauvegarder, avec `SECRET_KEY`). En production, renseigner au minimum `SECRET_KEY` et monter `/data` ;
+le reste (connexion MySQL de l'outil de planification, X3, SMTP, destinataires, passage en mode réel)
+se règle dans l'interface. Si la base de l'outil de planification tourne sur l'hôte Windows (XAMPP),
+elle est joignable depuis le conteneur via `host.docker.internal`. Derrière HTTPS, mettre
+`SESSION_COOKIE_SECURE=true`.
 
 ## Points à valider avec le client
 
@@ -68,5 +95,3 @@ planification tourne sur l'hôte Windows (XAMPP), elle est joignable depuis le c
    EF-12). Contrat proposé : `build_block_input` dans `src/cmic_sync/x3/gateway.py`.
 3. **Paramètres X3** : version (V12+ ou V6), pool, publications `SOH` / `BPC`, champ et valeurs
    identifiant un client divers, libellé du message « fiche inexistante ».
-4. **Reste à construire** : interface d'administration, envoi des emails SMTP, chiffrement des
-   identifiants, rétention des logs.

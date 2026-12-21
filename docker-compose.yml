@@ -1,7 +1,8 @@
-# Pile de test locale « comme en production » : MariaDB (outil de planification + base de
-# l'intergiciel) et le service, avec X3 simulé. Mots de passe de DÉVELOPPEMENT uniquement.
-#   docker compose up --build
-#   docker compose run --rm cmic-sync check
+# Pile de test locale « comme en production », avec X3 simulé. Mots de passe de DÉVELOPPEMENT uniquement.
+# - mariadb : remplace le serveur de l'outil de planification (base projetyous, autre application) ;
+# - cmic-sync : l'intergiciel ; sa propre base est un fichier SQLite dans le volume cmic-data.
+#   SECRET_KEY=$(uv run cmic-sync gen-secret) docker compose up --build
+#   puis http://127.0.0.1:8080 ; premier admin : docker compose exec cmic-sync cmic-sync create-admin admin
 services:
   mariadb:
     image: mariadb:10.4 # même version que le serveur de l'outil de planification (dump projetyous.sql)
@@ -26,12 +27,20 @@ services:
       mariadb:
         condition: service_healthy
     environment:
+      # Valeur initiale : la connexion peut ensuite être changée dans l'interface (Paramètres > Base source).
       SOURCE_DATABASE_URL: mysql+pymysql://cmic_ro:cmic_ro_dev@mariadb:3306/projetyous?charset=utf8mb4
-      APP_DATABASE_URL: mysql+pymysql://cmic_app:cmic_app_dev@mariadb:3306/cmic_sync?charset=utf8mb4
+      SECRET_KEY: ${SECRET_KEY:?SECRET_KEY requise, voir cmic-sync gen-secret}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       X3_BACKEND: fake
       SYNC_DRY_RUN: "true"
       SYNC_INTERVAL_SECONDS: "60"
+    volumes:
+      - cmic-data:/data
+    ports:
+      - "127.0.0.1:8080:8080"
     restart: unless-stopped
 
 volumes:
   mariadb-data:
+  cmic-data:

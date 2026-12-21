@@ -2,18 +2,25 @@
 
 Middleware ("intergiciel de pénalités d'enlèvement") that reads a customer's pickup-planning tool
 (MySQL/MariaDB, read-only) and blocks/unblocks sales orders or customers in **Sage X3** through X3's
-SOAP web services while a pickup penalty is due. Functional spec, in French, with the EF-xx / RG-xx
-ids quoted in the code: [docs/specification.md](docs/specification.md).
+SOAP web services while a pickup penalty is due, with a web admin UI. Functional spec, in French,
+with the EF-xx / RG-xx ids quoted in the code: [docs/specification.md](docs/specification.md).
 
-## Environments
+## Architecture: two databases, never confuse them
 
-- **Dev**: PostgreSQL on Neon, `DATABASE_URL` (pooled) in `.env`. That URL is the production branch
-  of the user's *separate* Neon project "CarGo" (`twilight-lab-09889035`, db `neondb`). This project
-  owns only the schemas `projetyous` (copy of the planning tool) and `cmic_sync` (app tables).
-  Never touch `public` or `neon_auth`.
-- **Prod**: a Docker container (the spec says Windows service; the deliverable is Docker). Source =
-  the customer's MariaDB 10.4 (XAMPP-style, db `projetyous`) via a read-only account; app DB = a
-  MySQL/MariaDB database `cmic_sync`.
+- **`projetyous` is NOT our database.** It belongs to another application (the PHP planning tool).
+  We only read it, with a read-only account. Never migrate it, never write to it.
+  - Dev: a copy on Neon PostgreSQL, `DATABASE_URL` (pooled) in `.env`, schema `projetyous`. That URL
+    is the production branch of the user's *separate* Neon project "CarGo" (`twilight-lab-09889035`,
+    db `neondb`). Never touch `public` or `neon_auth`.
+  - Prod: the customer's MariaDB 10.4 (XAMPP-style, db `projetyous`). The connection can also be
+    entered in the admin UI (it then wins over the env var).
+- **Our own database is a SQLite file the app creates itself** (`APP_DB_PATH`, default
+  `data/cmic_sync.db`, `/data/cmic_sync.db` in Docker). It is migrated automatically at startup.
+  It holds blocks we placed, anomalies, the event log, UI settings (`app_setting`) and admins.
+  - A schema `cmic_sync` on Neon is left over from an earlier design (app DB on PostgreSQL). It is
+    no longer used.
+- **Prod deliverable**: a Docker container (the spec says Windows service). `cmic-sync serve` runs the
+  admin UI (FastAPI, port 8080) and the processing loop in one process.
 - **Sage X3**: generic SOAP web services `CAdxWebServiceXmlCC` (RPC/encoded). Envelopes are built by
   hand in `x3/soap.py`. Do not switch to a WSDL client: they handle RPC/encoded poorly.
 
@@ -21,44 +28,56 @@ ids quoted in the code: [docs/specification.md](docs/specification.md).
 
 ```bash
 uv sync                                         # install (Python 3.13)
-uv run pytest                                   # tests: SQLite + mocked X3, no network
+uv run pytest                                   # tests: temp SQLite files + fake X3/SMTP, no network
 uv run ruff check src tests && uv run ruff format src tests
-uv run cmic-sync check                          # source DB, app DB (+ Alembic revision), X3
-uv run cmic-sync migrate                        # Alembic upgrade head on the app DB
-uv run cmic-sync once                           # one cycle; `run [--migrate]` loops
+uv run cmic-sync serve                          # admin UI + loop, http://127.0.0.1:8080
+uv run cmic-sync create-admin NAME              # first admin (or ADMIN_USERNAME/ADMIN_PASSWORD env)
+uv run cmic-sync gen-secret                     # value for SECRET_KEY
+uv run cmic-sync check                          # app SQLite (+ revision), source DB, X3
+uv run cmic-sync once                           # one cycle; `run` loops without the UI
 uv run cmic-sync dev-load-source projetyous.sql --reset   # dump -> Neon schema projetyous (PG only)
-uv run alembic check                            # models vs DB must report no diff
-docker compose up --build                       # MariaDB 10.4 + service, fake X3, dry-run
+uv run alembic check                            # models vs the SQLite file must report no diff
+SECRET_KEY=... docker compose up --build        # MariaDB 10.4 (stand-in for the planning tool) + app
 ```
 
-## Architecture (`src/cmic_sync`)
+## Code map (`src/cmic_sync`)
 
-- `config.py`: pydantic-settings; every knob is an env var (see `.env.example`).
-- `db/engines.py`: one engine per DB. On PostgreSQL, `schema_translate_map={None: schema}` puts the
-  schema-less models in their schema (pooler-safe); on MySQL the database in the URL is the schema.
+- `config.py`: pydantic-settings, startup knobs (env vars, see `.env.example`).
+- `managed_config.py`: the settings editable in the UI (sections source, x3, processing, smtp,
+  alerts). Initial values come from the env (`ManagedConfig.from_env`); a section saved in the UI wins.
+- `config_store.py`: `app_setting` rows (one JSON per section; `SecretStr` fields stored as `enc:` +
+  Fernet token) and internal state (`state.*`: last cycle, last alert email, last purge).
+- `security.py`: scrypt password hashing, Fernet cipher from `SECRET_KEY`. `admins.py`: admin users.
+- `db/engines.py`: `build_engine` for the source (PG `schema_translate_map`, pooler-safe; MySQL: the
+  DB in the URL) and `build_sqlite_engine` for our DB (WAL, busy timeout, shared by web and worker
+  threads). `db/migrate.py`: Alembic upgrade in code. `db/types.py`: `UTCDateTime`, `Money` (exact
+  Decimal stored as text, since SQLite has no decimal type).
 - `db/source_models.py`: read-only mirror of `projetyous.sql` (`livraison`, `config_systeme`).
-- `db/app_models.py` + `migrations/`: `x3_block` (registry of blocks we placed), `order_anomaly`, `event_log`.
+- `db/app_models.py` + `migrations/`: `x3_block` (registry of blocks we placed; `hold_until` after a
+  manual release), `order_anomaly`, `event_log`, `app_setting`, `admin_user`.
 - `planning/source.py`: `LivraisonSource` maps `livraison` rows to `domain.PlanningOrder`.
-- `x3/soap.py`: SOAP client (`read`, `query`, `run`, `getDescription`). `x3/gateway.py`:
-  `SoapX3Gateway` (order lookup, customer type, block/unblock) and `FakeX3Gateway` (dev and tests).
-- `sync/engine.py`: one cycle = existence check of every order number (anomalies), then
-  block/unblock decisions. `sync/store.py` writes each action and its log entry in one transaction.
-- `worker.py`: loop; an error stops the cycle, is logged, and the next cycle retries (EF-03).
+- `x3/soap.py`: SOAP client. `x3/gateway.py`: `SoapX3Gateway` / `FakeX3Gateway`, built from `X3Config`.
+- `sync/engine.py`: one cycle = existence check of every order number (anomalies), then block/unblock
+  decisions; targets on hold are skipped. `sync/store.py`: each action + its log entry in one transaction.
+- `service.py`: `Service` wires everything; rebuilds the source engine and X3 gateway when their
+  settings change; manual release and the connection tests used by the UI.
+- `notify.py`: SMTP sending with retry; anomaly digest (frequency, each anomaly reported once, never raises).
+- `worker.py`: `run_once` (cycle, then digest + daily log purge) and `WorkerLoop` (thread, "run now").
+- `web/`: FastAPI app (`app.py`), routes (`views.py`), settings form specs (`forms.py`), read queries
+  (`queries.py`), Jinja templates and static CSS/JS. No external assets.
 
 ## Conventions and gotchas
 
-- The code must run on PostgreSQL (dev), MySQL/MariaDB (prod) and SQLite (tests). Use explicit
-  `String` lengths, no native ENUM, `UTCDateTime` for timestamps (aware UTC in Python, naive UTC in
-  the DB), and the `BigIntPK` variant for primary keys.
-- Never put a schema in models or migrations. Alembic runs on a **direct** Neon connection (the
-  `-pooler` host is derived away; `env.py` refuses the pooler) with `SET search_path`. Strip any
-  `schema=` from autogenerated migrations, then run `alembic check`.
-- psycopg 3 runs with `prepare_threshold=None` (Neon PgBouncer, transaction mode).
-- The source schema belongs to the planning tool: never migrate or write to it. `dev-load-source`
-  refuses non-PostgreSQL targets.
-- Safe defaults: `SYNC_DRY_RUN=true`, `X3_BACKEND=fake`. Nothing is written to X3 unless both change.
+- Our DB is SQLite only. Migrations use `render_as_batch=True`; after a model change, add a revision,
+  then run `alembic check`. Use `UTCDateTime` for timestamps (aware UTC in Python) and `Money` for amounts.
+- psycopg 3 runs with `prepare_threshold=None` (Neon PgBouncer, transaction mode) for the dev source.
+- `dev-load-source` refuses non-PostgreSQL targets, so it can never write to the real MySQL.
+- Safe defaults: dry-run on, X3 `fake`. Nothing is written to X3 unless both change (UI or env).
   Dry-run blocks are stored with `simulated=true` and are ignored in real mode.
-- Domain text, logs and docs are in French (spec language); identifiers are in English.
+- Web security: session cookie signed with a key derived from `SECRET_KEY`, CSRF token on every POST,
+  login throttling, strict CSP (no inline script/style: put JS in `static/app.js`), `no-store` pages.
+  Losing `SECRET_KEY` makes saved passwords unreadable (`SecretKeyError`), so they must be re-entered.
+- Domain text, UI, logs and docs are in French (spec language); identifiers are in English.
 - `projetyous.sql` holds real customer data and a plaintext tool login. Keep it out of images
   (`.dockerignore`), and keep test data synthetic.
 
@@ -70,12 +89,11 @@ docker compose up --build                       # MariaDB 10.4 + service, fake X
    suggests the PHP tool computes penalties: get the rule or new columns from the customer.
 2. **X3 blocking mechanism**: X3 has no standard hold flag that can be told apart from credit or
    quality holds (EF-12). Proposal: an idempotent custom X3 subprogram published as a web service
-   (`X3_BLOCK_PUBLICATION`; contract in `x3/gateway.py::build_block_input`).
+   (`block_publication`; contract in `x3/gateway.py::build_block_input`).
 3. **To validate on the customer's X3**: `SOH`/`SOHNUM`/`BPCORD` read, the wording of the "record not
-   found" message (`X3_NOT_FOUND_PATTERN`), `BPC`/`BPCTYP` values for a miscellaneous customer, and
-   the X3 version (V12+: HTTP Basic; V6: credentials in the callContext).
-4. **Not built yet**: admin UI (section 6, EF-13, EF-19), SMTP emails (EF-15 to EF-18), credential
-   encryption (EF-20), log retention, caching of X3 lookups (about 400 reads per cycle).
+   found" message, `BPC`/`BPCTYP` values for a miscellaneous customer, and the X3 version (V12+:
+   HTTP Basic; V6: credentials in the callContext).
+4. **Not built yet**: caching of X3 lookups (about 400 reads per cycle).
 
 Data-quality facts from the dump: `Ncde` is typed by hand (`BC*054`, 4- or 6-digit sequences),
 `date_d` contains years 0001 / 0026 / 2029, some `Ncde` repeat across rows, and `Client` is a free-text
