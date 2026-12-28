@@ -7,7 +7,7 @@ seule transaction : jamais d'action à moitié enregistrée (EF-03).
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -23,6 +23,8 @@ def _now() -> datetime:
 
 
 X3_FAILED = "X3_FAILED"
+# Un refus identique de la même cible, réessayé à chaque cycle, n'est journalisé qu'une fois par jour.
+REPEAT_FAILURE_AFTER = timedelta(days=1)
 
 
 def block_event_type(target_type: TargetType, *, blocked: bool) -> str:
@@ -99,6 +101,15 @@ class SyncStore:
                     details=details,
                 )
             )
+
+    def _logged_recently(self, event_type: str, message: str) -> bool:
+        with self._sessions() as session:
+            stmt = select(EventLog.id).where(
+                EventLog.event_type == event_type,
+                EventLog.message == message[:1000],
+                EventLog.occurred_at > self._clock() - REPEAT_FAILURE_AFTER,
+            )
+            return session.scalar(stmt.limit(1)) is not None
 
     def _event(
         self,
@@ -253,7 +264,7 @@ class SyncStore:
         *,
         order_numbers: list[str],
         customer: str | None,
-        amount: Decimal,
+        amount: Decimal | None,
         reason: str,
         simulated: bool,
         web_service: str | None = None,
@@ -358,14 +369,20 @@ class SyncStore:
         amount: Decimal | None = None,
         by: str = "auto",
         consequence: str = "",
+        skip_repeat: bool = False,
     ) -> None:
         """X3 a refusé (ou n'a pas reçu) un blocage / déblocage : rien n'est noté dans le registre."""
         action = "blocage" if blocked else "déblocage"
         manual = f" (demandé par {by})" if by != "auto" else ""
+        message = (
+            f"Échec du {action} {target.of_label}{manual} via le web service "
+            f"{web_service or '(non renseigné)'} : {error}" + (f". {consequence}" if consequence else "")
+        )
+        if skip_repeat and self._logged_recently(X3_FAILED, message):
+            return
         self.log_event(
             X3_FAILED,
-            f"Échec du {action} {target.of_label}{manual} via le web service "
-            f"{web_service or '(non renseigné)'} : {error}" + (f". {consequence}" if consequence else ""),
+            message,
             level="ERROR",
             order_number=_order_column(target, order_numbers or []),
             customer=customer,

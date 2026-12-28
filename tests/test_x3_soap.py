@@ -1,9 +1,21 @@
+import html
+import json
+import re
+from datetime import datetime
+
 import httpx
 import pytest
+from pydantic import ValidationError
 
 from cmic_sync.domain import BlockTarget, TargetType, X3Order
 from cmic_sync.managed_config import X3Config
-from cmic_sync.x3.gateway import SoapX3Gateway, X3CallError, X3NotConfigured, build_block_input
+from cmic_sync.x3.gateway import (
+    SoapX3Gateway,
+    X3CallError,
+    X3NotConfigured,
+    build_block_input,
+    build_order_block_input,
+)
 from cmic_sync.x3.soap import X3CallContext, X3SoapClient, X3SoapFault, X3TransportError
 
 NS = (
@@ -49,6 +61,21 @@ FAULT = (
 )
 
 
+BLOCKED_AT = datetime(2026, 12, 28, 9, 5)
+ORDER = BlockTarget(TargetType.ORDER, "METAL2609BC00001")
+
+
+def import_response(output: dict | None, *, status: int = 1, message: str = "", kind: int = 3) -> str:
+    """Réponse d'AOWSIMPORT ; `resultXml` contient du JSON (adxwss.optreturn=JSON)."""
+    messages = (
+        f"<messages><messages><message>{message}</message><type>{kind}</type></messages></messages>"
+        if message
+        else ""
+    )
+    result = html.escape(json.dumps(output), quote=False) if output is not None else ""
+    return response("run", f"{messages}<resultXml>{result}</resultXml><status>{status}</status>")
+
+
 def make_client(handler, **context) -> X3SoapClient:
     return X3SoapClient(
         "http://x3.test/soap",
@@ -59,8 +86,8 @@ def make_client(handler, **context) -> X3SoapClient:
 
 
 def make_gateway(handler) -> SoapX3Gateway:
-    config = X3Config(backend="soap", order_block_publication="YBLKCMD", customer_block_publication="YBLKCLI")
-    return SoapX3Gateway(make_client(handler), config)
+    config = X3Config(backend="soap", customer_block_publication="YBLKCLI")
+    return SoapX3Gateway(make_client(handler), config, now=lambda: BLOCKED_AT)
 
 
 # --- Client SOAP ---
@@ -159,14 +186,80 @@ def test_block_input_follows_the_proposed_contract():
     )
 
 
+# --- Blocage d'une commande : import X3 (AOWSIMPORT / ZYSOH) ---
+
+
+def test_order_block_sends_the_import_supplied_by_the_customer():
+    seen: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = request.content.decode()
+        return httpx.Response(200, text=import_response({"GRP2": {"O_STATUS": "0", "O_MESSA": ""}}))
+
+    make_gateway(handler).set_block(ORDER, blocked=True, reason="retard")
+
+    def sent(name: str) -> str:
+        return html.unescape(re.search(rf"<{name} [^>]*>(.*?)</{name}>", seen["body"], re.S).group(1))
+
+    assert "<wss:run " in seen["body"]
+    assert sent("publicName") == "AOWSIMPORT"
+    assert sent("requestConfig") == "adxwss.optreturn=JSON&adxwss.beautify=true&adxwss.trace.on=off"
+    assert json.loads(sent("inputXml")) == {
+        "GRP1": {
+            "I_MODIMP": "ZYSOH",
+            "I_AOWSTA": "NO",
+            "I_EXEC": "REALTIME",
+            "I_RECORDSEP": "|",
+            "I_FILE": "E;METAL2609BC00001;;MANUEL;2;09:05;ADMIN|END",
+        }
+    }
+
+
 @pytest.mark.parametrize(
-    ("target", "publication"),
+    "answer",
     [
-        (BlockTarget(TargetType.ORDER, "ORD-1"), "YBLKCMD"),
-        (BlockTarget(TargetType.CUSTOMER, "CLI01"), "YBLKCLI"),
+        import_response(None, status=0, message="Commande inexistante"),
+        import_response({"GRP2": {"O_STATUS": "4", "O_MESSA": "Commande inexistante"}}),
+        import_response({"GRP2": [{"O_STATUS": 4, "O_MESSA": "Commande inexistante"}]}),
+        import_response({"GRP2": {"O_STATUS": "0"}}, message="Commande inexistante"),
     ],
+    ids=["statut-0", "o_status-4", "o_status-tableau", "message-erreur"],
 )
-def test_orders_and_customers_use_their_own_web_service(target, publication):
+def test_rejected_import_is_never_taken_for_a_block(answer):
+    gateway = make_gateway(lambda r: httpx.Response(200, text=answer))
+    with pytest.raises(X3CallError, match="import ZYSOH rejeté : Commande inexistante"):
+        gateway.set_block(ORDER, blocked=True, reason="retard")
+
+
+def test_import_warnings_do_not_make_the_block_fail():
+    answer = import_response({"GRP2": {"O_STATUS": "0"}}, message="Encours dépassé", kind=2)
+    make_gateway(lambda r: httpx.Response(200, text=answer)).set_block(ORDER, blocked=True, reason="retard")
+
+
+@pytest.mark.parametrize("number", ["", "ORD-1;X", "ORD-1|E;ORD-2;;MANUEL;2;09:05;ADMIN", "ORD-1\nE"])
+def test_order_number_cannot_alter_the_import_file(number):
+    with pytest.raises(X3CallError, match="impossible à importer"):
+        build_order_block_input(number, template="ZYSOH", user="ADMIN", at=BLOCKED_AT)
+
+
+def test_import_settings_cannot_contain_separators():
+    with pytest.raises(ValidationError, match="séparateurs"):
+        X3Config(block_user="ADMIN|END")
+
+
+def test_unblocking_an_order_fails_without_calling_x3():
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("X3 ne doit pas être appelé : ligne de déblocage inconnue")
+
+    with pytest.raises(X3NotConfigured, match="pas encore définie"):
+        make_gateway(handler).set_block(ORDER, blocked=False, reason="payée")
+
+
+# --- Blocage d'un client : sous-programme dédié ---
+
+
+def test_customer_block_uses_its_own_web_service():
+    target, publication = BlockTarget(TargetType.CUSTOMER, "CLI01"), "YBLKCLI"
     seen: dict[str, str] = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -185,6 +278,7 @@ def test_orders_and_customers_use_their_own_web_service(target, publication):
 
 
 def test_missing_customer_web_service_is_reported():
-    gateway = SoapX3Gateway(make_client(lambda r: httpx.Response(500)), X3Config(backend="soap"))
+    client = make_client(lambda r: httpx.Response(500))
+    gateway = SoapX3Gateway(client, X3Config(backend="soap"), now=lambda: BLOCKED_AT)
     with pytest.raises(X3NotConfigured, match="blocage des clients"):
         gateway.set_block(BlockTarget(TargetType.CUSTOMER, "CLI01"), blocked=True, reason="due")

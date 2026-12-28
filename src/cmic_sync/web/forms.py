@@ -91,14 +91,26 @@ FORMS: dict[str, SectionForm] = {
             Field(
                 "order_block_publication",
                 "Web service de blocage des commandes",
-                help="Code de publication du sous-programme X3 qui bloque / débloque une commande.",
-                group="Web services de blocage / déblocage (à développer côté X3)",
+                help="Web service d'import X3, appelé une fois par commande à bloquer.",
+                group="Blocage des commandes (import X3)",
+            ),
+            Field(
+                "block_import_template",
+                "Modèle d'import",
+                help="Modèle d'import X3 utilisé pour bloquer (I_MODIMP).",
+                group="Blocage des commandes (import X3)",
+            ),
+            Field(
+                "block_user",
+                "Utilisateur inscrit dans X3",
+                help="Code utilisateur indiqué comme auteur du blocage dans la ligne importée.",
+                group="Blocage des commandes (import X3)",
             ),
             Field(
                 "customer_block_publication",
                 "Web service de blocage des clients",
-                help="Code de publication du sous-programme X3 qui bloque / débloque un client.",
-                group="Web services de blocage / déblocage (à développer côté X3)",
+                help="Seulement si « Client avec compte : bloquer » vaut « Le client » (page Traitement).",
+                group="Blocage des clients (sous-programme à développer côté X3)",
             ),
             Field(
                 "order_publication",
@@ -165,6 +177,18 @@ FORMS: dict[str, SectionForm] = {
                 help="Coché : aucune écriture dans X3, les blocages sont seulement journalisés.",
             ),
             Field(
+                "delay_days",
+                "Délai avant blocage (jours)",
+                "number",
+                help="La commande est bloquée quand la date du jour dépasse la date de livraison (date_d) "
+                "de plus de ce nombre de jours.",
+            ),
+            Field(
+                "excluded_statuses",
+                "Statuts jamais bloqués",
+                help="Statuts de livraison ignorés, séparés par des virgules. Vide : aucun n'est ignoré.",
+            ),
+            Field(
                 "block_trigger",
                 "Déclencheur du blocage",
                 "select",
@@ -175,7 +199,7 @@ FORMS: dict[str, SectionForm] = {
                 "account_target",
                 "Client avec compte : bloquer",
                 "select",
-                choices=(("customer", "Le client"), ("order", "La commande")),
+                choices=(("order", "La commande"), ("customer", "Le client")),
             ),
             Field("log_retention_days", "Conservation du journal (jours)", "number"),
         ),

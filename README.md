@@ -18,6 +18,21 @@ Spécification fonctionnelle : [docs/specification.md](docs/specification.md).
 L'intergiciel crée et met à jour sa base SQLite lui-même au démarrage ; il ne migre et n'écrit jamais
 dans la base de l'outil de planification.
 
+## Règle de blocage
+
+Une commande de la table `livraison` est bloquée dans X3 quand la date du jour dépasse `date_d` de plus
+de 15 jours (à partir du 16e jour). Le délai se règle dans Paramètres › Traitement.
+
+- Les livraisons au statut « Livré » sont ignorées (liste modifiable).
+- Une date absente ou aberrante (année 0001, 0026...) ne bloque rien ; leur nombre figure dans le
+  résumé du cycle.
+- Un numéro de commande présent sur plusieurs lignes est bloqué dès qu'une ligne est en retard.
+- Le blocage appelle le web service X3 `AOWSIMPORT` avec le modèle `ZYSOH` et la ligne
+  `E;<n° commande>;;MANUEL;2;<HH:MM>;ADMIN`. Une commande refusée par X3 est journalisée et réessayée ;
+  les autres sont traitées normalement.
+- **Pas de déblocage dans X3 pour l'instant** : la ligne d'import correspondante n'est pas connue. Une
+  commande bloquée le reste même si elle est livrée ou replanifiée ; la débloquer dans X3.
+
 ## Interface d'administration
 
 `cmic-sync serve` lance l'interface (http://127.0.0.1:8080 par défaut) et le traitement dans le même
@@ -93,15 +108,10 @@ elle est joignable depuis le conteneur via `host.docker.internal`. Derrière HTT
 
 ## Points à valider avec le client
 
-1. **Données de pénalité** : la table `livraison` ne contient ni montant de pénalité, ni statut
-   dû/payé, ni date de paiement, ni type de client (EF-05). Sans ces données, l'intergiciel ne fait
-   que détecter les numéros de commande inconnus d'X3. Il faut obtenir la règle de calcul (cf.
-   `config_systeme.taux_penalite`) ou des colonnes supplémentaires dans l'outil de planification.
-2. **Mécanisme de blocage X3** : deux sous-programmes X3 publiés en web services, idempotents, qui
-   posent un indicateur propre à l'intergiciel (pour ne jamais toucher aux blocages crédit/qualité,
-   EF-12) : un pour les commandes, un pour les clients (Paramètres › Sage X3, ou
-   `X3_ORDER_BLOCK_PUBLICATION` / `X3_CUSTOMER_BLOCK_PUBLICATION`). Contrat proposé, le même pour les
-   deux (`YKEY`, `YACT` = `BLOCK` ou `UNBLOCK`, `YREASON`) : `build_block_input` dans
-   `src/cmic_sync/x3/gateway.py`. Hypothèse : chaque web service fait le blocage et le déblocage.
+1. **Déblocage** : quel événement débloque une commande (paiement, livraison, nouvelle date) et quelle
+   ligne d'import X3 envoyer ? La table `livraison` ne contient ni montant de pénalité, ni statut
+   dû/payé, ni date de paiement (EF-05, EF-11).
+2. **Blocage d'un client** (facultatif, désactivé par défaut) : demanderait un sous-programme X3 dédié,
+   contrat proposé dans `build_block_input` (`src/cmic_sync/x3/gateway.py`).
 3. **Paramètres X3** : version (V12+ ou V6), pool, publications `SOH` / `BPC`, champ et valeurs
    identifiant un client divers, libellé du message « fiche inexistante ».

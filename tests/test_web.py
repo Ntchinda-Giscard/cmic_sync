@@ -296,5 +296,50 @@ def test_journal_shows_order_and_customer_blocks_with_their_web_service(admin, s
     assert "YBLKCMD (simulation, non appelé)" in csv_text
 
 
-def test_dashboard_warns_when_a_block_web_service_is_missing(admin):
+def test_dashboard_warns_when_a_needed_block_web_service_is_missing(admin, service):
+    assert "Web service X3 de blocage" not in admin.get("/").text  # commandes seules : AOWSIMPORT suffit
+
+    config = service.load_config()
+    x3 = config.x3.model_copy(update={"order_block_publication": None})
+    processing = config.processing.model_copy(update={"account_target": "customer"})
+    service.config_store.save_section("x3", x3, updated_by="test")
+    service.config_store.save_section("processing", processing, updated_by="test")
+
     assert "Web service X3 de blocage des commandes et des clients non renseigné" in admin.get("/").text
+
+
+def test_blocking_rule_is_editable(admin, service):
+    form = {
+        "enabled": "1",
+        "dry_run": "1",
+        "interval_seconds": "300",
+        "delay_days": "20",
+        "excluded_statuses": "",
+        "block_trigger": "any",
+        "account_target": "order",
+        "log_retention_days": "365",
+        "action": "save",
+    }
+    assert post(admin, "/settings/processing", form, "/settings/processing").status_code == 303
+    saved = service.load_config().processing
+    assert (saved.delay_days, saved.excluded_status_list, saved.dry_run) == (20, (), True)
+
+
+def test_a_real_order_block_cannot_be_released_until_the_x3_line_is_known(admin, service):
+    x3 = service.load_config().x3.model_copy(
+        update={"backend": "soap", "url": "http://x3.invalid/soap", "pool_alias": "POOLTEST"}
+    )
+    service.config_store.save_section("x3", x3, updated_by="test")
+    target = BlockTarget(TargetType.ORDER, "ORD-1")
+    service.store.record_block(
+        target, order_numbers=["ORD-1"], customer=None, amount=None, reason="retard", simulated=False
+    )
+    block = service.store.active_blocks(simulated=False)[target]
+    assert "montant non fourni" in admin.get(f"/blocks/{block.id}").text
+
+    post(
+        admin, f"/blocks/{block.id}/release", {"reason": "accord", "hold_hours": "24"}, f"/blocks/{block.id}"
+    )
+
+    assert target in service.store.active_blocks(simulated=False)
+    assert "débloquer la commande directement dans X3" in admin.get("/logs").text

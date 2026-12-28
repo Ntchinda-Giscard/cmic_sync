@@ -51,6 +51,8 @@ class PlanningOrder:
     penalty_amount: Decimal | None = None
     penalty_status: PenaltyStatus | None = None
     paid_at: datetime | None = None
+    due_reason: str | None = None  # motif du blocage, repris dans le registre et le journal
+    date_unusable: bool = False  # à livrer, mais date absente ou aberrante : retard non calculable
 
 
 @dataclass(frozen=True, slots=True)

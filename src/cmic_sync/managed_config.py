@@ -16,7 +16,13 @@ from sqlalchemy import URL
 from cmic_sync.config import Settings
 from cmic_sync.domain import TargetType
 
+# Séparateurs du fichier d'import X3 : dans une valeur, ils décaleraient ou ajouteraient des lignes.
+_IMPORT_SEPARATORS = re.compile(r"[;|\r\n]")
 _EMAIL = re.compile(r"^[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+$")
+
+
+def has_import_separator(value: str) -> bool:
+    return bool(_IMPORT_SEPARATORS.search(value))
 
 
 def is_email(value: str) -> bool:
@@ -61,8 +67,10 @@ class X3Config(Section):
     password: SecretStr | None = None
     credentials_in_context: bool = False
     timeout_seconds: float = Field(default=30.0, gt=0, le=600)
-    # Deux web services de blocage / déblocage distincts : commandes et clients.
-    order_block_publication: str | None = None
+    # Commandes : import X3 par AOWSIMPORT ; clients : sous-programme dédié, à développer côté X3.
+    order_block_publication: str | None = "AOWSIMPORT"
+    block_import_template: str = Field(default="ZYSOH", min_length=1)
+    block_user: str = Field(default="ADMIN", min_length=1)
     customer_block_publication: str | None = None
     order_publication: str = "SOH"
     order_key_field: str = "SOHNUM"
@@ -83,6 +91,13 @@ class X3Config(Section):
             raise ValueError(f"expression régulière invalide ({exc})") from exc
         return value
 
+    @field_validator("block_import_template", "block_user")
+    @classmethod
+    def _no_import_separator(cls, value: str) -> str:
+        if has_import_separator(value):
+            raise ValueError("les caractères ; et | sont interdits (séparateurs du fichier d'import X3)")
+        return value
+
     def block_publication(self, target_type: TargetType) -> str | None:
         if target_type is TargetType.ORDER:
             return self.order_block_publication
@@ -97,10 +112,16 @@ class ProcessingConfig(Section):
     enabled: bool = True  # démarrage / arrêt du traitement depuis l'interface
     interval_seconds: int = Field(default=300, ge=10, le=86400)
     dry_run: bool = True
+    delay_days: int = Field(default=15, ge=0, le=3650)
+    excluded_statuses: str | None = "Livré"  # séparés par des virgules ; vide : tous les statuts comptent
     block_trigger: Literal["any", "max_threshold"] = "any"
     max_threshold: Decimal | None = Field(default=None, ge=0)
-    account_target: Literal["customer", "order"] = "customer"
+    account_target: Literal["customer", "order"] = "order"
     log_retention_days: int = Field(default=365, ge=1, le=3650)
+
+    @property
+    def excluded_status_list(self) -> tuple[str, ...]:
+        return tuple(v.strip() for v in (self.excluded_statuses or "").split(",") if v.strip())
 
     @model_validator(mode="after")
     def _threshold_required(self) -> ProcessingConfig:
@@ -189,6 +210,8 @@ class ManagedConfig(BaseModel):
                 credentials_in_context=s.x3_credentials_in_context,
                 timeout_seconds=s.x3_timeout_seconds,
                 order_block_publication=s.x3_order_block_publication,
+                block_import_template=s.x3_block_import_template,
+                block_user=s.x3_block_user,
                 customer_block_publication=s.x3_customer_block_publication,
                 order_publication=s.x3_order_publication,
                 order_key_field=s.x3_order_key_field,
@@ -203,6 +226,8 @@ class ManagedConfig(BaseModel):
             processing=ProcessingConfig(
                 interval_seconds=s.sync_interval_seconds,
                 dry_run=s.sync_dry_run,
+                delay_days=s.block_delay_days,
+                excluded_statuses=s.block_excluded_statuses,
                 block_trigger=s.block_trigger,
                 max_threshold=s.penalty_max_threshold,
                 account_target=s.account_customer_block_target,

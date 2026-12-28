@@ -10,7 +10,7 @@ from cmic_sync.domain import BlockTarget, CustomerKind, PenaltyStatus, PlanningO
 from cmic_sync.sync.engine import SyncEngine
 from cmic_sync.sync.store import SyncStore
 from cmic_sync.worker import run_once
-from cmic_sync.x3.gateway import FakeX3Gateway
+from cmic_sync.x3.gateway import FakeX3Gateway, X3CallError
 from cmic_sync.x3.soap import X3TransportError
 
 DUE, PAID = PenaltyStatus.DUE, PenaltyStatus.PAID
@@ -205,7 +205,34 @@ def test_x3_failure_during_block_leaves_no_registry_entry(sessions, store):
     assert events(sessions, "BLOCK_ORDER") == []
 
 
-# --- Journal : deux web services X3, commandes et clients ---
+def test_an_order_refused_by_x3_does_not_stop_the_others(sessions):
+    now = [datetime(2026, 12, 28, 8, 0, tzinfo=UTC)]
+    store = SyncStore(sessions, clock=lambda: now[0])
+
+    class RefusesFirst(FakeX3Gateway):
+        def set_block(self, target, *, blocked, reason):
+            if target.key == "ORD-1":
+                raise X3CallError("commande soldée")
+            super().set_block(target, blocked=blocked, reason=reason)
+
+    gateway = RefusesFirst(orders={n: X3Order(n, None) for n in ("ORD-1", "ORD-2")})
+    source = ListSource(line("ORD-1", status=DUE), line("ORD-2", status=DUE))
+    engine = SyncEngine(source, gateway, store, dry_run=False)
+
+    first, second = engine.run_cycle(), engine.run_cycle()
+
+    assert (first.blocks_applied, first.blocks_rejected) == (1, 1)
+    assert (second.blocks_applied, second.blocks_rejected) == (0, 1)  # réessayé
+    assert "refusés par X3 : 1" in first.summary()
+    assert set(store.active_blocks(simulated=False)) == {order_target("ORD-2")}
+    assert len(events(sessions, "X3_FAILED")) == 1  # même refus : pas de doublon dans le journal
+
+    now[0] += timedelta(days=1, minutes=1)
+    engine.run_cycle()
+    assert len(events(sessions, "X3_FAILED")) == 2
+
+
+# --- Journal : web services X3 distincts, commandes et clients ---
 
 WEB_SERVICES = {TargetType.ORDER: "YBLKCMD", TargetType.CUSTOMER: "YBLKCLI"}
 

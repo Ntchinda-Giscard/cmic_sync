@@ -25,7 +25,7 @@ from cmic_sync.db.migrate import upgrade_to_head
 from cmic_sync.db.source_models import Livraison
 from cmic_sync.domain import BlockTarget, TargetType
 from cmic_sync.managed_config import ManagedConfig, SourceDbConfig, X3Config
-from cmic_sync.planning.source import LivraisonSource, SourceUnavailable
+from cmic_sync.planning.source import LivraisonSource, OverdueRule, SourceUnavailable
 from cmic_sync.security import cipher_from_settings
 from cmic_sync.sync.engine import SyncEngine
 from cmic_sync.sync.store import SyncStore
@@ -92,7 +92,7 @@ class Service:
         with self._lock:
             current = self._connections
             if current is None or current.source != config.source or current.x3 != config.x3:
-                gateway = build_gateway(config.x3)
+                gateway = build_gateway(config.x3, tz=self.tz)
                 try:
                     engine = build_source_engine(self.settings, config.source)
                 except BaseException:
@@ -107,7 +107,11 @@ class Service:
         engine, gateway = self.connections(config)
         p = config.processing
         return SyncEngine(
-            LivraisonSource(engine),
+            LivraisonSource(
+                engine,
+                OverdueRule(delay_days=p.delay_days, excluded_statuses=p.excluded_status_list),
+                today=lambda: datetime.now(self.tz).date(),
+            ),
             gateway,
             self.store,
             dry_run=p.dry_run,
@@ -164,7 +168,7 @@ class Service:
             engine.dispose()
 
     def test_x3(self, x3: X3Config) -> str:
-        gateway = build_gateway(x3)
+        gateway = build_gateway(x3, tz=self.tz)
         try:
             gateway.ping()
         finally:

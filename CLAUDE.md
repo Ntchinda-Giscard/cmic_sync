@@ -55,7 +55,8 @@ SECRET_KEY=... docker compose up --build        # MariaDB 10.4 (stand-in for the
 - `db/source_models.py`: read-only mirror of `projetyous.sql` (`livraison`, `config_systeme`).
 - `db/app_models.py` + `migrations/`: `x3_block` (registry of blocks we placed; `hold_until` after a
   manual release), `order_anomaly`, `event_log`, `app_setting`, `admin_user`.
-- `planning/source.py`: `LivraisonSource` maps `livraison` rows to `domain.PlanningOrder`.
+- `planning/source.py`: `LivraisonSource` maps `livraison` rows to `domain.PlanningOrder`; `OverdueRule`
+  is the blocking rule (due when today > `date_d` + 15 days, `Livré` rows ignored, both editable).
 - `x3/soap.py`: SOAP client. `x3/gateway.py`: `SoapX3Gateway` / `FakeX3Gateway`, built from `X3Config`.
 - `sync/engine.py`: one cycle = existence check of every order number (anomalies), then block/unblock
   decisions; targets on hold are skipped. `sync/store.py`: each action + its log entry in one transaction.
@@ -83,21 +84,22 @@ SECRET_KEY=... docker compose up --build        # MariaDB 10.4 (stand-in for the
 
 ## Open questions (block full behaviour)
 
-1. **No penalty data in the source**: `livraison` has no penalty amount, due/paid status, payment
-   date or customer type (EF-05). Until `LivraisonSource` fills `penalty_status`/`penalty_amount`,
-   the engine only detects order numbers that X3 doesn't know. `config_systeme.taux_penalite=150`
-   suggests the PHP tool computes penalties: get the rule or new columns from the customer.
-2. **X3 blocking mechanism**: X3 has no standard hold flag that can be told apart from credit or
-   quality holds (EF-12). Proposal: two idempotent custom X3 subprograms published as web services,
-   one for orders (`order_block_publication`) and one for customers (`customer_block_publication`),
-   same contract for both (`YKEY`, `YACT`=BLOCK|UNBLOCK, `YREASON`; see
-   `x3/gateway.py::build_block_input`). Assumed: one web service per target handles both actions.
-   The journal records which one was called (`event_log.web_service`; event types
+1. **Unblocking is undefined**: the customer gave the rule and the X3 call for blocking only. `livraison`
+   has no penalty amount or paid status (EF-05), so `LivraisonSource` never returns `PAID` and nothing is
+   released automatically; `set_block(blocked=False)` on an order raises `X3NotConfigured`. Needed: the
+   event that releases an order and the matching import line.
+2. **X3 blocking mechanism**: orders are blocked (customer's decision, `account_target="order"` by default)
+   through the standard import web service `AOWSIMPORT`, template `ZYSOH`, JSON input, line
+   `E;<order>;;MANUEL;2;<HH:MM local>;<user>|END` (`x3/gateway.py::build_order_block_input`). The call can
+   succeed while the import is rejected: `import_error` checks `status`, error messages and `O_STATUS`.
+   Blocking customers instead would need a custom subprogram (`build_block_input`, proposed contract).
+   The journal records which web service was called (`event_log.web_service`; event types
    `BLOCK_ORDER`/`BLOCK_CUSTOMER`/`UNBLOCK_ORDER`/`UNBLOCK_CUSTOMER`/`X3_FAILED`, plus `CYCLE`
    and `SERVICE` for launches).
-3. **To validate on the customer's X3**: `SOH`/`SOHNUM`/`BPCORD` read, the wording of the "record not
-   found" message, `BPC`/`BPCTYP` values for a miscellaneous customer, and the X3 version (V12+:
-   HTTP Basic; V6: credentials in the callContext).
+3. **To validate on the customer's X3**: the real `AOWSIMPORT` response (output field names),
+   `SOH`/`SOHNUM`/`BPCORD` read, the wording of the "record not found" message, `BPC`/`BPCTYP` values
+   for a miscellaneous customer, and the X3 version (V12+: HTTP Basic; V6: credentials in the
+   callContext).
 4. **Not built yet**: caching of X3 lookups (about 400 reads per cycle).
 
 Data-quality facts from the dump: `Ncde` is typed by hand (`BC*054`, 4- or 6-digit sequences),

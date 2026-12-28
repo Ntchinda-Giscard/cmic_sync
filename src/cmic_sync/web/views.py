@@ -268,7 +268,7 @@ def _warnings(
         add("X3 simulé : les numéros sont vérifiés par leur format, pas dans X3.", "/settings/x3", "info")
     if last_cycle and last_cycle.get("penalty_data_available") is False:
         add(
-            "La base source ne fournit pas encore de pénalités (montant, statut dû / payé) : "
+            "Aucun retard calculable au dernier cycle (aucune livraison lue) : "
             "seule la détection des numéros inconnus d'X3 fonctionne.",
             "/logs",
             "info",
@@ -277,6 +277,7 @@ def _warnings(
         label
         for target_type, label in ((TargetType.ORDER, "des commandes"), (TargetType.CUSTOMER, "des clients"))
         if not config.x3.block_publication(target_type)
+        and (target_type is TargetType.ORDER or config.processing.account_target == "customer")
     ]
     if missing:
         consequence = (

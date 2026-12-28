@@ -127,6 +127,8 @@ def _once(settings: Settings, _args: argparse.Namespace) -> int:
 
 
 def _check(settings: Settings, _args: argparse.Namespace) -> int:
+    from zoneinfo import ZoneInfo
+
     from sqlalchemy import func, select
     from sqlalchemy.orm import Session
 
@@ -174,7 +176,7 @@ def _check(settings: Settings, _args: argparse.Namespace) -> int:
 
     x3 = config.x3
     try:
-        gateway = build_gateway(x3)
+        gateway = build_gateway(x3, tz=ZoneInfo(settings.display_timezone))
         try:
             gateway.ping()
         finally:

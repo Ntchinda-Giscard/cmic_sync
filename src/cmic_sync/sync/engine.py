@@ -2,13 +2,15 @@
 
 Règles appliquées (spécification fonctionnelle) :
 - EF-14 / RG-04 : tout numéro lu est vérifié dans X3 ; un numéro introuvable ouvre une anomalie ;
-- EF-06/07/08, RG-03 : pénalité due => blocage de la commande (client divers) ou du client ;
+- EF-06/07/08, RG-03 : commande due (enlèvement en retard, voir `planning/source.py`) => blocage de
+  la commande, ou du client avec compte si le paramètre « Client avec compte » le demande ;
 - EF-09 : blocage idempotent, pas de log en double ;
 - EF-11 / RG-02 : déblocage uniquement quand la pénalité est indiquée payée ; un client n'est
   débloqué que lorsqu'il n'a plus aucune pénalité due ;
 - EF-12 : seuls les blocages du registre de l'intergiciel sont levés ;
 - EF-13 : une cible débloquée à la main n'est pas rebloquée avant la fin de la dérogation ;
-- EF-03 : une erreur source/X3 interrompt le cycle ; chaque action déjà faite est complète.
+- EF-03 : une panne source/X3 interrompt le cycle ; chaque action déjà faite est complète. Le refus
+  d'UN blocage par X3 (`X3CallError`) n'empêche pas les suivants : il est journalisé et réessayé.
 """
 
 from __future__ import annotations
@@ -28,7 +30,7 @@ from cmic_sync.domain import (
 )
 from cmic_sync.planning.source import PlanningSource
 from cmic_sync.sync.store import SyncStore
-from cmic_sync.x3.gateway import X3Gateway
+from cmic_sync.x3.gateway import X3CallError, X3Gateway
 from cmic_sync.x3.soap import X3Error
 
 RELEASE_REASON = "Pénalité payée dans l'outil de planification"
@@ -46,16 +48,20 @@ class CycleReport:
     blocks_applied: int = 0
     blocks_released: int = 0
     blocks_held: int = 0
+    blocks_rejected: int = 0
+    dates_unusable: int = 0
 
     def summary(self) -> str:
         mode = "SIMULATION" if self.dry_run else "réel"
-        penalties = "oui" if self.penalty_data_available else "NON (détection seule)"
         return (
             f"Cycle terminé [{mode}] : {self.rows_read} lignes, {self.orders} commandes, "
-            f"pénalités disponibles : {penalties}, anomalies ouvertes : {self.anomalies_open} "
+            + ("" if self.penalty_data_available else "retards non disponibles (détection seule), ")
+            + f"anomalies ouvertes : {self.anomalies_open} "
             f"(+{self.anomalies_new} / -{self.anomalies_resolved}), "
             f"blocages : +{self.blocks_applied}, déblocages : {self.blocks_released}"
             + (f", en dérogation : {self.blocks_held}" if self.blocks_held else "")
+            + (f", refusés par X3 : {self.blocks_rejected}" if self.blocks_rejected else "")
+            + (f", dates inexploitables : {self.dates_unusable}" if self.dates_unusable else "")
         )
 
 
@@ -63,20 +69,22 @@ class CycleReport:
 class _TargetState:
     customer: str | None
     order_numbers: list[str] = field(default_factory=list)
-    due_amount: Decimal = Decimal(0)
+    due_amount: Decimal | None = None  # None : la source ne donne pas de montant
+    due_reasons: list[str] = field(default_factory=list)
     max_order_due: Decimal = Decimal(0)
     has_due: bool = False
     has_paid: bool = False
 
 
-def _aggregate(lines: list[PlanningOrder]) -> tuple[PenaltyStatus, Decimal]:
+def _aggregate(lines: list[PlanningOrder]) -> tuple[PenaltyStatus, Decimal | None]:
     """Statut d'une commande à partir de ses lignes : due si une ligne est due."""
     due = [line for line in lines if line.penalty_status is PenaltyStatus.DUE]
     if due:
-        return PenaltyStatus.DUE, sum((line.penalty_amount or Decimal(0) for line in due), Decimal(0))
+        amounts = [line.penalty_amount for line in due if line.penalty_amount is not None]
+        return PenaltyStatus.DUE, sum(amounts, Decimal(0)) if amounts else None
     if any(line.penalty_status is PenaltyStatus.PAID for line in lines):
-        return PenaltyStatus.PAID, Decimal(0)
-    return PenaltyStatus.NONE, Decimal(0)
+        return PenaltyStatus.PAID, None
+    return PenaltyStatus.NONE, None
 
 
 class SyncEngine:
@@ -112,6 +120,7 @@ class SyncEngine:
             rows_read=len(lines),
             orders=len(by_number),
             penalty_data_available=any(line.penalty_status is not None for line in lines),
+            dates_unusable=sum(line.date_unusable for line in lines),
         )
 
         found = self._check_orders_exist(by_number, report)
@@ -127,8 +136,10 @@ class SyncEngine:
                 if target in held:
                     report.blocks_held += 1
                     continue
-                self._block(target, state)
-                report.blocks_applied += 1
+                if self._block(target, state):
+                    report.blocks_applied += 1
+                else:
+                    report.blocks_rejected += 1
 
         for target, block in active.items():
             state = targets.get(target)
@@ -179,8 +190,14 @@ class SyncEngine:
             state.order_numbers.append(number)
             if status is PenaltyStatus.DUE:
                 state.has_due = True
-                state.due_amount += amount
-                state.max_order_due = max(state.max_order_due, amount)
+                if amount is not None:
+                    state.due_amount = (state.due_amount or Decimal(0)) + amount
+                    state.max_order_due = max(state.max_order_due, amount)
+                state.due_reasons += [
+                    line.due_reason
+                    for line in lines
+                    if line.due_reason and line.due_reason not in state.due_reasons
+                ]
             else:
                 state.has_paid = True
         return targets
@@ -201,10 +218,11 @@ class SyncEngine:
         assert self._max_threshold is not None
         return state.max_order_due >= self._max_threshold
 
-    def _block(self, target: BlockTarget, state: _TargetState) -> None:
-        reason = (
-            f"Pénalité d'enlèvement due : {state.due_amount} (commande(s) {', '.join(state.order_numbers)})"
-        )
+    def _block(self, target: BlockTarget, state: _TargetState) -> bool:
+        """Bloque la cible. Retourne False si X3 a refusé ce blocage précis ; lève si X3 est en panne."""
+        due = "Pénalité d'enlèvement due" + (f" : {state.due_amount}" if state.due_amount is not None else "")
+        cause = f" - {' ; '.join(state.due_reasons)}" if state.due_reasons else ""
+        reason = f"{due}{cause} (commande(s) {', '.join(state.order_numbers)})"
         web_service = self._gateway.block_web_service(target.type)
         # X3 d'abord : si l'appel échoue, rien n'est enregistré et le cycle suivant réessaie.
         if not self._dry_run:
@@ -220,7 +238,10 @@ class SyncEngine:
                     order_numbers=state.order_numbers,
                     amount=state.due_amount,
                     consequence="Rien n'est enregistré ; nouvel essai au prochain cycle",
+                    skip_repeat=isinstance(exc, X3CallError),
                 )
+                if isinstance(exc, X3CallError):
+                    return False
                 raise
         self._store.record_block(
             target,
@@ -231,6 +252,7 @@ class SyncEngine:
             simulated=self._dry_run,
             web_service=web_service,
         )
+        return True
 
     def _release(self, target: BlockTarget, block: X3Block) -> None:
         web_service = self._gateway.block_web_service(target.type)

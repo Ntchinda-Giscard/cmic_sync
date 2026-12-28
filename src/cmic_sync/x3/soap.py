@@ -162,10 +162,12 @@ class X3SoapClient:
         size = f'<listSize xsi:type="xsd:int">{int(list_size)}</listSize>'
         return self._call("query", _str("publicName", public_name) + _keys(keys) + size)
 
-    def run(self, public_name: str, input_xml: str) -> X3Result:
-        return self._call("run", _str("publicName", public_name) + _str("inputXml", input_xml))
+    def run(self, public_name: str, input_xml: str, *, request_config: str | None = None) -> X3Result:
+        """`input_xml` : XML `<PARAM>` ou JSON, X3 accepte les deux."""
+        params = _str("publicName", public_name) + _str("inputXml", input_xml)
+        return self._call("run", params, request_config=request_config)
 
-    def _context_xml(self) -> str:
+    def _context_xml(self, request_config: str | None = None) -> str:
         ctx = self._context
         parts = [_str("codeLang", ctx.code_lang)]
         if ctx.code_user is not None:
@@ -173,12 +175,13 @@ class X3SoapClient:
         parts += [
             _str("poolAlias", ctx.pool_alias),
             _str("poolId", ctx.pool_id),
-            _str("requestConfig", ctx.request_config),
+            _str("requestConfig", request_config or ctx.request_config),
         ]
         return f'<callContext xsi:type="wss:CAdxCallContext">{"".join(parts)}</callContext>'
 
-    def _call(self, operation: str, params: str) -> X3Result:
-        envelope = _ENVELOPE.format(op=operation, context=self._context_xml(), params=params)
+    def _call(self, operation: str, params: str, *, request_config: str | None = None) -> X3Result:
+        context = self._context_xml(request_config)
+        envelope = _ENVELOPE.format(op=operation, context=context, params=params)
         try:
             response = self._http.post(self._url, content=envelope.encode("utf-8"))
         except httpx.HTTPError as exc:

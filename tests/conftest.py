@@ -1,4 +1,4 @@
-from datetime import date, time
+from datetime import date, time, timedelta
 
 import pytest
 from sqlalchemy import create_engine
@@ -29,14 +29,22 @@ def store(sessions):
     return SyncStore(sessions)
 
 
-def _livraison(code: str, order_number: str, customer: str) -> Livraison:
+def livraison(
+    code: str,
+    order_number: str,
+    customer: str = "CLIENT TEST",
+    *,
+    date_d: date | None = None,
+    statut: str = "En attente",
+) -> Livraison:
+    """Livraison synthétique ; par défaut prévue plus tard, donc jamais en retard."""
     return Livraison(
         code_liv=code,
         client=customer,
         heure_d=time(8, 0),
-        date_d=date(2026, 12, 1),
+        date_d=date_d or date.today() + timedelta(days=10),
         camion="CAMION-TEST",
-        statut="planifie",
+        statut=statut,
         ncde=order_number,
         quantite=1,
         chauffeur="CHAUFFEUR-TEST",
@@ -52,8 +60,8 @@ def source_url(tmp_path):
     with Session(engine) as session, session.begin():
         session.add_all(
             [
-                _livraison("LIV-1", "METAL2609BC00001", "CLIENT ALPHA"),
-                _livraison("LIV-2", "BC*999", "CLIENT BETA"),
+                livraison("LIV-1", "METAL2609BC00001", "CLIENT ALPHA"),
+                livraison("LIV-2", "BC*999", "CLIENT BETA"),
             ]
         )
     engine.dispose()

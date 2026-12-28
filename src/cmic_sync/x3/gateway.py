@@ -4,20 +4,31 @@ Hypothèses À VALIDER avec le consultant X3 (modifiables dans l'interface, page
 - existence d'une commande et code client : `read` sur la publication `SOH`, clé `SOHNUM`,
   client commandé `BPCORD` ; « fiche inexistante » détectée via `not_found_pattern` ;
 - client divers : `read` sur `BPC`, champ `BPCTYP`, valeurs `misc_customer_type_values` ;
-- blocage / déblocage : DEUX web services X3 (sous-programmes publiés), l'un pour les commandes
-  (`order_block_publication`), l'autre pour les clients (`customer_block_publication`) ; contrat
-  proposé dans `build_block_input`. X3 n'offre pas de blocage standard distinguable des blocages
-  crédit ou qualité (EF-12) : chaque sous-programme doit poser un indicateur propre à l'intergiciel.
+- blocage d'un client (option, désactivée par défaut) : sous-programme X3 à développer
+  (`customer_block_publication`), contrat proposé dans `build_block_input`.
+
+Fourni par le client : le blocage d'une commande passe par le web service d'import `AOWSIMPORT` et le
+modèle d'import `ZYSOH` (`build_order_block_input`). L'équivalent pour DÉBLOQUER une commande n'est pas
+encore connu : `set_block(..., blocked=False)` échoue explicitement plutôt que d'envoyer autre chose.
 """
 
 from __future__ import annotations
 
+import json
+import logging
 import re
-from typing import Protocol
+from collections.abc import Callable, Iterator
+from datetime import datetime, tzinfo
+from typing import Any, Protocol
 
 from cmic_sync.domain import BlockTarget, CustomerKind, TargetType, X3Order
-from cmic_sync.managed_config import X3Config
-from cmic_sync.x3.soap import X3CallContext, X3Error, X3SoapClient, build_param_xml
+from cmic_sync.managed_config import X3Config, has_import_separator
+from cmic_sync.x3.soap import X3CallContext, X3Error, X3Result, X3SoapClient, build_param_xml
+
+log = logging.getLogger(__name__)
+
+IMPORT_REQUEST_CONFIG = "adxwss.optreturn=JSON&adxwss.beautify=true&adxwss.trace.on=off"
+X3_MESSAGE_ERROR = 3
 
 
 class X3CallError(X3Error):
@@ -42,13 +53,67 @@ def block_web_service_missing(target_type: TargetType) -> str:
     return f"web service X3 de blocage {kind} non renseigné (Paramètres > Sage X3)"
 
 
-def build_block_input(target: BlockTarget, *, blocked: bool, reason: str) -> str:
-    """Contrat PROPOSÉ des deux web services X3 de blocage (à développer côté X3).
+def build_order_block_input(order_number: str, *, template: str, user: str, at: datetime) -> str:
+    """Paramètre JSON d'AOWSIMPORT qui bloque une commande.
 
-    Même paramètre pour le web service des commandes et pour celui des clients :
-    GRP1 : YKEY = n° de commande (web service commandes) ou code client (web service clients),
-           YACT = BLOCK | UNBLOCK, YREASON = motif (250 car. max).
-    Chaque sous-programme doit être idempotent (bloquer un élément déjà bloqué n'est pas une erreur).
+    Ligne importée : `E;<n° commande>;;MANUEL;2;<HH:MM du blocage>;<utilisateur>`, `|` terminant
+    l'enregistrement. Les autres valeurs sont fixées par le modèle d'import du client.
+    """
+    if not order_number or has_import_separator(order_number):
+        raise X3CallError(f"numéro de commande {order_number!r} impossible à importer (caractère ; ou |)")
+    return json.dumps(
+        {
+            "GRP1": {
+                "I_MODIMP": template,
+                "I_AOWSTA": "NO",
+                "I_EXEC": "REALTIME",
+                "I_RECORDSEP": "|",
+                "I_FILE": f"E;{order_number};;MANUEL;2;{at:%H:%M};{user}|END",
+            }
+        },
+        ensure_ascii=False,
+    )
+
+
+def _values(node: Any, name: str) -> Iterator[str]:
+    """Valeurs d'un champ, quel que soit le groupe qui le contient dans la réponse JSON."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == name and not isinstance(value, dict | list):
+                yield str(value).strip()
+            else:
+                yield from _values(value, name)
+    elif isinstance(node, list):
+        for item in node:
+            yield from _values(item, name)
+
+
+def import_error(result: X3Result) -> str | None:
+    """Erreur d'un import AOWSIMPORT, ou None s'il a réussi.
+
+    L'appel peut aboutir alors que l'import est rejeté : outre `status` (1 = OK), on contrôle les
+    messages d'erreur et `O_STATUS` (0 = OK) / `O_MESSA` dans le résultat.
+    """
+    errors = [m.text for m in result.messages if m.type == X3_MESSAGE_ERROR and m.text]
+    if not result.ok or errors:
+        return " | ".join(errors) or result.error_text()
+    if not result.result_xml:
+        return None
+    try:
+        output = json.loads(result.result_xml)
+    except ValueError:
+        output = result.fields()  # réponse XML malgré la demande de JSON
+    if any(status not in ("", "0") for status in _values(output, "O_STATUS")):
+        detail = " | ".join(text for text in _values(output, "O_MESSA") if text)
+        return detail or "import rejeté sans message (O_STATUS différent de 0)"
+    return None
+
+
+def build_block_input(target: BlockTarget, *, blocked: bool, reason: str) -> str:
+    """Contrat PROPOSÉ du web service X3 de blocage des clients (à développer côté X3).
+
+    GRP1 : YKEY = code client, YACT = BLOCK | UNBLOCK, YREASON = motif (250 car. max).
+    Le sous-programme doit être idempotent (bloquer un élément déjà bloqué n'est pas une erreur).
     """
     return build_param_xml(
         {
@@ -62,9 +127,10 @@ def build_block_input(target: BlockTarget, *, blocked: bool, reason: str) -> str
 
 
 class SoapX3Gateway:
-    def __init__(self, client: X3SoapClient, config: X3Config) -> None:
+    def __init__(self, client: X3SoapClient, config: X3Config, *, now: Callable[[], datetime]) -> None:
         self._client = client
         self._c = config
+        self._now = now  # heure locale : elle est inscrite dans X3 avec le blocage
         self._not_found = re.compile(config.not_found_pattern, re.IGNORECASE)
 
     def ping(self) -> None:
@@ -97,9 +163,28 @@ class SoapX3Gateway:
         publication = self.block_web_service(target.type)
         if not publication:
             raise X3NotConfigured(block_web_service_missing(target.type))
+        if target.type is TargetType.ORDER:
+            self._block_order(publication, target.key, blocked=blocked)
+            return
         result = self._client.run(publication, build_block_input(target, blocked=blocked, reason=reason))
         if not result.ok:
             raise X3CallError(f"X3 a répondu en erreur : {result.error_text()}")
+
+    def _block_order(self, publication: str, order_number: str, *, blocked: bool) -> None:
+        if not blocked:
+            raise X3NotConfigured(
+                "la ligne d'import X3 qui débloque une commande n'est pas encore définie : "
+                "débloquer la commande directement dans X3"
+            )
+        payload = build_order_block_input(
+            order_number, template=self._c.block_import_template, user=self._c.block_user, at=self._now()
+        )
+        result = self._client.run(publication, payload, request_config=IMPORT_REQUEST_CONFIG)
+        response = " ".join((result.result_xml or "").split())
+        log.info("Réponse X3 pour %s : statut %s, %s", order_number, result.status, response[:500] or "vide")
+        error = import_error(result)
+        if error is not None:
+            raise X3CallError(f"import {self._c.block_import_template} rejeté : {error}")
 
     def close(self) -> None:
         self._client.close()
@@ -149,7 +234,7 @@ class FakeX3Gateway:
         return None
 
 
-def build_gateway(config: X3Config) -> X3Gateway:
+def build_gateway(config: X3Config, *, tz: tzinfo) -> X3Gateway:
     if config.backend == "fake":
         return FakeX3Gateway(
             order_pattern=config.fake_order_pattern,
@@ -168,4 +253,4 @@ def build_gateway(config: X3Config) -> X3Gateway:
     )
     auth = (config.user, password) if config.user and not in_context else None
     client = X3SoapClient(config.url, context, auth=auth, timeout=config.timeout_seconds)
-    return SoapX3Gateway(client, config)
+    return SoapX3Gateway(client, config, now=lambda: datetime.now(tz))

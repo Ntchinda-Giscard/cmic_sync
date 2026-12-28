@@ -46,8 +46,12 @@ class Settings(BaseSettings):
     # Déclencheur du blocage (section 6) : toute pénalité due, ou seulement au-delà d'un seuil.
     block_trigger: Literal["any", "max_threshold"] = "any"
     penalty_max_threshold: Decimal | None = None
-    # EF-08 / RG-03 : pour un client avec compte, bloquer le client (défaut) ou la commande.
-    account_customer_block_target: Literal["customer", "order"] = "customer"
+    # Retard d'enlèvement : blocage quand aujourd'hui dépasse `livraison.date_d` de plus de N jours.
+    block_delay_days: int = Field(default=15, ge=0, le=3650)
+    # Statuts de livraison jamais bloqués (séparés par des virgules) : marchandise déjà partie.
+    block_excluded_statuses: str = "Livré"
+    # EF-08 / RG-03 : pour un client avec compte, bloquer la commande (défaut) ou le client.
+    account_customer_block_target: Literal["customer", "order"] = "order"
 
     # --- Sage X3 (web services SOAP génériques CAdxWebServiceXmlCC, valeurs initiales) ---
     x3_backend: Literal["soap", "fake"] = "fake"
@@ -67,9 +71,12 @@ class Settings(BaseSettings):
     x3_customer_type_field: str = "BPCTYP"
     # Valeurs du champ type client signifiant « client divers » (séparées par des virgules).
     x3_misc_customer_type_values: str = "2"
-    # Web services X3 (sous-programmes publiés, à développer côté X3) qui posent / lèvent le blocage :
-    # l'un pour les commandes, l'autre pour les clients.
-    x3_order_block_publication: str | None = None
+    # Blocage d'une commande : import X3 (web service standard AOWSIMPORT) avec ce modèle d'import ;
+    # `x3_block_user` est le code utilisateur inscrit dans la ligne importée.
+    x3_order_block_publication: str | None = "AOWSIMPORT"
+    x3_block_import_template: str = "ZYSOH"
+    x3_block_user: str = "ADMIN"
+    # Blocage d'un client : sous-programme X3 à développer (inutile si on ne bloque que des commandes).
     x3_customer_block_publication: str | None = None
     x3_not_found_pattern: str = r"inexistant|n'existe pas|introuvable|does not exist|not found"
     # Backend « fake » : une commande existe si son numéro respecte ce format.

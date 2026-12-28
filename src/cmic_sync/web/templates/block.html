@@ -13,7 +13,7 @@
     <dl class="details">
       <dt>Client</dt><dd>{{ block.customer or "-" }}</dd>
       <dt>Commande(s)</dt><dd class="mono">{{ block.order_numbers }}</dd>
-      <dt>Pénalité due</dt><dd>{{ block.penalty_amount | money }}</dd>
+      <dt>Pénalité due</dt><dd>{{ (block.penalty_amount | money) or "montant non fourni" }}</dd>
       <dt>Motif</dt><dd>{{ block.reason }}</dd>
       <dt>Bloqué le</dt><dd>{{ block.blocked_at | dt }}</dd>
       {% if block.released_at %}
