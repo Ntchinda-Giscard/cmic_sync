@@ -6,7 +6,7 @@
 -- Généré le : mer. 02 déc. 2026 à 10:19
 -- Version du serveur : 10.4.19-MariaDB
 -- Version de PHP : 8.0.7
-
+-- databasename: projetliv
 SET SQL_MODE = "NO_AUTO_VALUE_ON_ZERO";
 START TRANSACTION;
 SET time_zone = "+00:00";
