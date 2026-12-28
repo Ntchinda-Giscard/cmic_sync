@@ -275,7 +275,10 @@ def _warnings(
         )
     missing = [
         label
-        for target_type, label in ((TargetType.ORDER, "des commandes"), (TargetType.CUSTOMER, "des clients"))
+        for target_type, label in (
+            (TargetType.ORDER, "des commandes (X3_ORDER_BLOCK_PUBLICATION)"),
+            (TargetType.CUSTOMER, "des clients (X3_CUSTOMER_BLOCK_PUBLICATION)"),
+        )
         if not config.x3.block_publication(target_type)
         and (target_type is TargetType.ORDER or config.processing.account_target == "customer")
     ]
@@ -287,7 +290,7 @@ def _warnings(
         )
         add(
             f"Web service X3 de blocage {' et '.join(missing)} non renseigné : {consequence}.",
-            "/settings/x3",
+            "/settings/processing",
             "info" if config.processing.dry_run else "error",
         )
     if not config.smtp.configured:

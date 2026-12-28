@@ -48,11 +48,11 @@ class ConfigStore:
         with self._sessions() as session:
             rows = session.scalars(select(AppSetting).where(AppSetting.name.in_(list(SECTIONS))))
             stored = {row.name: row.value for row in rows}
-        updates = {
-            name: model.model_validate(self._decode(json.loads(stored[name])))
-            for name, model in SECTIONS.items()
-            if name in stored
-        }
+        updates = {}
+        for name, model in SECTIONS.items():
+            if name in stored:
+                env_only = {field: getattr(getattr(config, name), field) for field in model.env_only}
+                updates[name] = model.model_validate(self._decode(json.loads(stored[name])) | env_only)
         return config.model_copy(update=updates)
 
     def saved_info(self, name: str) -> tuple[datetime, str | None] | None:
@@ -107,8 +107,8 @@ class ConfigStore:
             row.updated_by = updated_by
 
     def _encode(self, section: Section) -> dict[str, Any]:
-        data = section.model_dump(mode="json")
-        for field_name in type(section).model_fields:
+        data = section.model_dump(mode="json", exclude=set(section.env_only))
+        for field_name in data:
             value = getattr(section, field_name)
             if isinstance(value, SecretStr):
                 if self._cipher is None:

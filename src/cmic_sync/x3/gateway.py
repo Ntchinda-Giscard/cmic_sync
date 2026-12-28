@@ -1,6 +1,6 @@
 """Opérations métier sur Sage X3, au-dessus du client SOAP générique.
 
-Hypothèses À VALIDER avec le consultant X3 (modifiables dans l'interface, page « Sage X3 ») :
+Hypothèses À VALIDER avec le consultant X3 (modifiables par variables d'environnement `X3_*`) :
 - existence d'une commande et code client : `read` sur la publication `SOH`, clé `SOHNUM`,
   client commandé `BPCORD` ; « fiche inexistante » détectée via `not_found_pattern` ;
 - client divers : `read` sur `BPC`, champ `BPCTYP`, valeurs `misc_customer_type_values` ;
@@ -49,8 +49,9 @@ class X3Gateway(Protocol):
 
 
 def block_web_service_missing(target_type: TargetType) -> str:
-    kind = "des commandes" if target_type is TargetType.ORDER else "des clients"
-    return f"web service X3 de blocage {kind} non renseigné (Paramètres > Sage X3)"
+    if target_type is TargetType.ORDER:
+        return "web service X3 de blocage des commandes non renseigné (X3_ORDER_BLOCK_PUBLICATION)"
+    return "web service X3 de blocage des clients non renseigné (X3_CUSTOMER_BLOCK_PUBLICATION)"
 
 
 def build_order_block_input(order_number: str, *, template: str, user: str, at: datetime) -> str:

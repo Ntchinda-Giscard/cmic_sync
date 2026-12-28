@@ -44,7 +44,8 @@ SECRET_KEY=... docker compose up --build        # MariaDB 10.4 (stand-in for the
 
 - `config.py`: pydantic-settings, startup knobs (env vars, see `.env.example`).
 - `managed_config.py`: the settings editable in the UI (sections source, x3, processing, smtp,
-  alerts). Initial values come from the env (`ManagedConfig.from_env`); a section saved in the UI wins.
+  alerts). Initial values come from the env (`ManagedConfig.from_env`); a section saved in the UI wins,
+  except `Section.env_only` fields (X3 objects, fields and block web services), never shown nor saved.
 - `config_store.py`: `app_setting` rows (one JSON per section; `SecretStr` fields stored as `enc:` +
   Fernet token) and internal state (`state.*`: last cycle, last alert email, last purge).
 - `security.py`: scrypt password hashing, Fernet cipher from `SECRET_KEY`. `admins.py`: admin users.

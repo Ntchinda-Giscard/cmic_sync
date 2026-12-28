@@ -63,7 +63,8 @@ FORMS: dict[str, SectionForm] = {
         title="Sage X3",
         intro=(
             "Web services SOAP génériques CAdxWebServiceXmlCC. Le backend « simulé » ne contacte pas X3 "
-            "(développement) : une commande y existe si son numéro respecte le format indiqué plus bas."
+            "(développement) : une commande y existe si son numéro a le format METAL|PFMET + AAMM + BC + "
+            "5 chiffres."
         ),
         fields=(
             Field(
@@ -88,78 +89,6 @@ FORMS: dict[str, SectionForm] = {
                 help="Décoché : authentification HTTP Basic (X3 V12 et suivantes).",
             ),
             Field("timeout_seconds", "Délai d'attente (s)", "decimal"),
-            Field(
-                "order_block_publication",
-                "Web service de blocage des commandes",
-                help="Web service d'import X3, appelé une fois par commande à bloquer.",
-                group="Blocage des commandes (import X3)",
-            ),
-            Field(
-                "block_import_template",
-                "Modèle d'import",
-                help="Modèle d'import X3 utilisé pour bloquer (I_MODIMP).",
-                group="Blocage des commandes (import X3)",
-            ),
-            Field(
-                "block_user",
-                "Utilisateur inscrit dans X3",
-                help="Code utilisateur indiqué comme auteur du blocage dans la ligne importée.",
-                group="Blocage des commandes (import X3)",
-            ),
-            Field(
-                "customer_block_publication",
-                "Web service de blocage des clients",
-                help="Seulement si « Client avec compte : bloquer » vaut « Le client » (page Traitement).",
-                group="Blocage des clients (sous-programme à développer côté X3)",
-            ),
-            Field(
-                "order_publication",
-                "Publication commande",
-                group="Objets et champs X3 (à valider avec le consultant X3)",
-            ),
-            Field(
-                "order_key_field",
-                "Champ n° de commande",
-                group="Objets et champs X3 (à valider avec le consultant X3)",
-            ),
-            Field(
-                "order_customer_field",
-                "Champ client commandé",
-                group="Objets et champs X3 (à valider avec le consultant X3)",
-            ),
-            Field(
-                "customer_publication",
-                "Publication client",
-                group="Objets et champs X3 (à valider avec le consultant X3)",
-            ),
-            Field(
-                "customer_key_field",
-                "Champ code client",
-                group="Objets et champs X3 (à valider avec le consultant X3)",
-            ),
-            Field(
-                "customer_type_field",
-                "Champ type de client",
-                group="Objets et champs X3 (à valider avec le consultant X3)",
-            ),
-            Field(
-                "misc_customer_type_values",
-                "Valeurs « client divers »",
-                help="Valeurs du champ type de client désignant un client divers, séparées par des virgules.",
-                group="Objets et champs X3 (à valider avec le consultant X3)",
-            ),
-            Field(
-                "not_found_pattern",
-                "Message « fiche inexistante »",
-                help="Expression régulière reconnaissant le message X3 d'une commande introuvable.",
-                group="Objets et champs X3 (à valider avec le consultant X3)",
-            ),
-            Field(
-                "fake_order_pattern",
-                "Format des commandes (backend simulé)",
-                help="Expression régulière : en mode simulé, une commande existe si son numéro la respecte.",
-                group="Backend simulé",
-            ),
         ),
         test_label="Tester la connexion",
     ),
@@ -293,7 +222,9 @@ class ParseResult:
 def parse_section(
     form: SectionForm, model: type[Section], data: Mapping[str, Any], current: Section
 ) -> ParseResult:
-    raw: dict[str, Any] = {}
+    # Les réglages absents du formulaire gardent leur valeur (utile au test de connexion).
+    in_form = {f.name for f in form.fields}
+    raw: dict[str, Any] = {n: getattr(current, n) for n in model.model_fields if n not in in_form}
     shown: dict[str, Any] = {}
     for f in form.fields:
         if f.kind == "checkbox":

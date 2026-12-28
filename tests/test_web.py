@@ -299,13 +299,45 @@ def test_journal_shows_order_and_customer_blocks_with_their_web_service(admin, s
 def test_dashboard_warns_when_a_needed_block_web_service_is_missing(admin, service):
     assert "Web service X3 de blocage" not in admin.get("/").text  # commandes seules : AOWSIMPORT suffit
 
-    config = service.load_config()
-    x3 = config.x3.model_copy(update={"order_block_publication": None})
-    processing = config.processing.model_copy(update={"account_target": "customer"})
-    service.config_store.save_section("x3", x3, updated_by="test")
+    processing = service.load_config().processing.model_copy(update={"account_target": "customer"})
     service.config_store.save_section("processing", processing, updated_by="test")
 
-    assert "Web service X3 de blocage des commandes et des clients non renseigné" in admin.get("/").text
+    page = admin.get("/").text
+    assert "Web service X3 de blocage des clients (X3_CUSTOMER_BLOCK_PUBLICATION) non renseigné" in page
+
+
+def test_x3_page_only_shows_the_connection(admin):
+    page = admin.get("/settings/x3").text
+    names = set(re.findall(r'<(?:input|select|textarea)[^>]* name="([^"]+)"', page)) - {"csrf"}
+    assert names == {
+        "backend",
+        "url",
+        "pool_alias",
+        "lang",
+        "user",
+        "password",
+        "credentials_in_context",
+        "timeout_seconds",
+    }
+
+
+def test_saving_the_x3_page_leaves_technical_settings_to_the_environment(make_service):
+    form = {"backend": "soap", "url": "http://x3.invalid/soap", "pool_alias": "SEEDPOOL", "action": "save"}
+    service = make_service(x3_order_publication="YSOH", x3_block_user="ROBOT")
+    upsert_admin(service.sessions, "admin", PASSWORD)
+    with TestClient(create_app(service, start_worker=False)) as client:
+        assert login(client).status_code == 303
+        assert post(client, "/settings/x3", form, "/settings/x3").status_code == 303
+
+    x3 = service.load_config().x3
+    assert (x3.backend, x3.pool_alias) == ("soap", "SEEDPOOL")
+    assert (x3.order_publication, x3.block_user, x3.order_block_publication) == (
+        "YSOH",
+        "ROBOT",
+        "AOWSIMPORT",
+    )
+    later = make_service(x3_block_user="AUTRE").load_config().x3  # même base, environnement modifié
+    assert (later.pool_alias, later.block_user) == ("SEEDPOOL", "AUTRE")
 
 
 def test_blocking_rule_is_editable(admin, service):

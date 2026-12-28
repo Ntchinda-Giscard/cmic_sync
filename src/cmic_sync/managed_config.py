@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 from decimal import Decimal
-from typing import Literal
+from typing import ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 from sqlalchemy import URL
@@ -31,6 +31,9 @@ def is_email(value: str) -> bool:
 
 class Section(BaseModel):
     model_config = ConfigDict(extra="ignore")
+
+    # Réglages techniques absents de l'interface : toujours lus dans l'environnement, jamais enregistrés.
+    env_only: ClassVar[frozenset[str]] = frozenset()
 
 
 class SourceDbConfig(Section):
@@ -59,6 +62,24 @@ class SourceDbConfig(Section):
 
 
 class X3Config(Section):
+    env_only: ClassVar[frozenset[str]] = frozenset(
+        {
+            "order_block_publication",
+            "block_import_template",
+            "block_user",
+            "customer_block_publication",
+            "order_publication",
+            "order_key_field",
+            "order_customer_field",
+            "customer_publication",
+            "customer_key_field",
+            "customer_type_field",
+            "misc_customer_type_values",
+            "not_found_pattern",
+            "fake_order_pattern",
+        }
+    )
+
     backend: Literal["soap", "fake"] = "fake"
     url: str | None = None
     pool_alias: str | None = None
