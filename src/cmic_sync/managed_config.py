@@ -93,7 +93,7 @@ class X3Config(Section):
     block_import_template: str = Field(default="ZYSOH", min_length=1)
     block_user: str = Field(default="ADMIN", min_length=1)
     customer_block_publication: str | None = None
-    order_publication: str = "SOH"
+    order_publication: str | None = None  # vide : existence des commandes non vérifiée
     order_key_field: str = "SOHNUM"
     order_customer_field: str = "BPCORD"
     customer_publication: str = "BPC"

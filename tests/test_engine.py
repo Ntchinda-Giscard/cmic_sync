@@ -81,6 +81,22 @@ def test_blank_order_number_is_an_anomaly_without_calling_x3(store):
     assert report.anomalies_new == 1
 
 
+def test_without_an_order_check_due_orders_go_straight_to_the_block(store):
+    class NoLookup(FakeX3Gateway):
+        checks_orders = False
+
+        def get_order(self, order_number):
+            raise AssertionError("aucune lecture de commande ne doit être faite")
+
+    gateway = NoLookup()
+    source = ListSource(line("ORD-1", status=DUE), line("ORD-2", status=PenaltyStatus.NONE), line(""))
+
+    report = SyncEngine(source, gateway, store, dry_run=False).run_cycle()
+
+    assert gateway.block_calls == [(order_target("ORD-1"), True)]
+    assert (report.blocks_applied, report.anomalies_new) == (1, 1)  # anomalie : numéro vide
+
+
 def test_without_penalty_data_only_detection_runs(store):
     gateway = FakeX3Gateway(orders={"ORD-1": X3Order("ORD-1", None)})
 

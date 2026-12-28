@@ -97,11 +97,14 @@ SECRET_KEY=... docker compose up --build        # MariaDB 10.4 (stand-in for the
    The journal records which web service was called (`event_log.web_service`; event types
    `BLOCK_ORDER`/`BLOCK_CUSTOMER`/`UNBLOCK_ORDER`/`UNBLOCK_CUSTOMER`/`X3_FAILED`, plus `CYCLE`
    and `SERVICE` for launches).
-3. **To validate on the customer's X3**: the real `AOWSIMPORT` response (output field names),
-   `SOH`/`SOHNUM`/`BPCORD` read, the wording of the "record not found" message, `BPC`/`BPCTYP` values
-   for a miscellaneous customer, and the X3 version (V12+: HTTP Basic; V6: credentials in the
-   callContext).
-4. **Not built yet**: caching of X3 lookups (about 400 reads per cycle).
+3. **To validate on the customer's X3** (V11, HTTP Basic works, pool `SEEDPOOL`): a real `AOWSIMPORT`
+   answer (its description lists `O_REQNUM`, `O_STATUS`, `O_MESSA` in `GRP1`), how it answers an unknown
+   order number, and, only if the options are used, `SOH`/`SOHNUM`/`BPCORD` read, the wording of the
+   "record not found" message, and `BPC`/`BPCTYP` values for a miscellaneous customer.
+4. **Order existence check is off by default** (`X3_ORDER_PUBLICATION` empty, the user's decision on
+   2026-12-28): the customer only provides `AOWSIMPORT`, and `SOH` isn't published in their test folder
+   `SRPCTEST`. EF-14 anomalies then only cover blank numbers; X3 is expected to reject unknown ones.
+   If the check is turned on, it costs about 400 uncached reads per cycle.
 
 Data-quality facts from the dump: `Ncde` is typed by hand (`BC*054`, 4- or 6-digit sequences),
 `date_d` contains years 0001 / 0026 / 2029, some `Ncde` repeat across rows, and `Client` is a free-text

@@ -176,8 +176,8 @@ class Service:
         if x3.backend == "fake":
             return "X3 simulé : aucun appel réel n'est fait (choisir le backend SOAP pour la production)."
         return (
-            f"Web service X3 joignable : publication {x3.order_publication} "
-            f"décrite par le pool {x3.pool_alias}."
+            f"Connexion X3 réussie : le web service de blocage {x3.order_block_publication} "
+            f"répond (pool {x3.pool_alias}). Rien n'a été bloqué."
         )
 
     def close(self) -> None:

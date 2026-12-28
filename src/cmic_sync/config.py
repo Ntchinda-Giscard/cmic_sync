@@ -63,7 +63,9 @@ class Settings(BaseSettings):
     # X3 V6 : identifiants dans le callContext. X3 V12+ : authentification HTTP Basic (défaut).
     x3_credentials_in_context: bool = False
     x3_timeout_seconds: float = 30.0
-    x3_order_publication: str = "SOH"
+    # Facultatif : objet X3 servant à vérifier avant blocage que la commande existe (ex. SOH).
+    # Vide : pas de vérification, X3 refuse lui-même l'import d'un numéro inconnu.
+    x3_order_publication: str | None = None
     x3_order_key_field: str = "SOHNUM"
     x3_order_customer_field: str = "BPCORD"
     x3_customer_publication: str = "BPC"
@@ -102,6 +104,7 @@ class Settings(BaseSettings):
         "x3_pool_alias",
         "x3_user",
         "x3_password",
+        "x3_order_publication",
         "x3_order_block_publication",
         "x3_customer_block_publication",
         "penalty_max_threshold",

@@ -1,8 +1,9 @@
 """Opérations métier sur Sage X3, au-dessus du client SOAP générique.
 
 Hypothèses À VALIDER avec le consultant X3 (modifiables par variables d'environnement `X3_*`) :
-- existence d'une commande et code client : `read` sur la publication `SOH`, clé `SOHNUM`,
-  client commandé `BPCORD` ; « fiche inexistante » détectée via `not_found_pattern` ;
+- existence d'une commande et code client (facultatif, désactivé par défaut) : `read` sur
+  `order_publication` (ex. `SOH`), clé `SOHNUM`, client commandé `BPCORD` ; « fiche inexistante »
+  détectée via `not_found_pattern` ;
 - client divers : `read` sur `BPC`, champ `BPCTYP`, valeurs `misc_customer_type_values` ;
 - blocage d'un client (option, désactivée par défaut) : sous-programme X3 à développer
   (`customer_block_publication`), contrat proposé dans `build_block_input`.
@@ -40,6 +41,8 @@ class X3NotConfigured(X3Error):
 
 
 class X3Gateway(Protocol):
+    @property
+    def checks_orders(self) -> bool: ...
     def ping(self) -> None: ...
     def get_order(self, order_number: str) -> X3Order | None: ...
     def get_customer_kind(self, customer_code: str) -> CustomerKind: ...
@@ -134,12 +137,25 @@ class SoapX3Gateway:
         self._now = now  # heure locale : elle est inscrite dans X3 avec le blocage
         self._not_found = re.compile(config.not_found_pattern, re.IGNORECASE)
 
+    @property
+    def checks_orders(self) -> bool:
+        return self._c.order_publication is not None
+
     def ping(self) -> None:
-        result = self._client.get_description(self._c.order_publication)
-        if not result.ok:
-            raise X3CallError(f"X3 répond mais en erreur : {result.error_text()}")
+        """Vérifie que les web services utilisés existent, sans rien exécuter."""
+        block_publication = self.block_web_service(TargetType.ORDER)
+        if not block_publication:
+            raise X3NotConfigured(block_web_service_missing(TargetType.ORDER))
+        for publication in (block_publication, self._c.order_publication):
+            if publication is None:
+                continue
+            result = self._client.get_description(publication)
+            if not result.ok:
+                raise X3CallError(f"X3 répond, mais pas le web service {publication} : {result.error_text()}")
 
     def get_order(self, order_number: str) -> X3Order | None:
+        if self._c.order_publication is None:
+            raise X3NotConfigured("lecture des commandes X3 non configurée (X3_ORDER_PUBLICATION)")
         result = self._client.read(self._c.order_publication, {self._c.order_key_field: order_number})
         if not result.ok:
             if self._not_found.search(result.error_text()):
@@ -197,6 +213,8 @@ class FakeX3Gateway:
     - `orders` fourni : seules ces commandes existent ;
     - sinon une commande existe si son numéro respecte `order_pattern` (client divers inconnu).
     """
+
+    checks_orders = True
 
     def __init__(
         self,

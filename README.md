@@ -30,6 +30,9 @@ de 15 jours (à partir du 16e jour). Le délai se règle dans Paramètres › Tr
 - Le blocage appelle le web service X3 `AOWSIMPORT` avec le modèle `ZYSOH` et la ligne
   `E;<n° commande>;;MANUEL;2;<HH:MM>;ADMIN`. Une commande refusée par X3 est journalisée et réessayée ;
   les autres sont traitées normalement.
+- Par défaut, l'existence du numéro n'est pas vérifiée avant l'appel : X3 refuse les numéros inconnus
+  (visible dans le Journal). Pour vérifier tous les numéros et recevoir les rapports d'anomalies
+  (EF-14), publier l'objet commande dans X3 et renseigner `X3_ORDER_PUBLICATION`.
 - **Pas de déblocage dans X3 pour l'instant** : la ligne d'import correspondante n'est pas connue. Une
   commande bloquée le reste même si elle est livrée ou replanifiée ; la débloquer dans X3.
 

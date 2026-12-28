@@ -86,7 +86,7 @@ def make_client(handler, **context) -> X3SoapClient:
 
 
 def make_gateway(handler) -> SoapX3Gateway:
-    config = X3Config(backend="soap", customer_block_publication="YBLKCLI")
+    config = X3Config(backend="soap", order_publication="SOH", customer_block_publication="YBLKCLI")
     return SoapX3Gateway(make_client(handler), config, now=lambda: BLOCKED_AT)
 
 
@@ -184,6 +184,27 @@ def test_block_input_follows_the_proposed_contract():
         '<PARAM><GRP ID="GRP1"><FLD NAME="YKEY">CLI01</FLD>'
         '<FLD NAME="YACT">BLOCK</FLD><FLD NAME="YREASON">Due &lt;10&gt; &amp; co</FLD></GRP></PARAM>'
     )
+
+
+def test_connection_test_only_describes_the_block_web_service_by_default():
+    bodies: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(request.content.decode())
+        return httpx.Response(200, text=response("getDescription", "<status>1</status>"))
+
+    gateway = SoapX3Gateway(make_client(handler), X3Config(backend="soap"), now=lambda: BLOCKED_AT)
+    gateway.ping()
+
+    [body] = bodies
+    assert "<wss:getDescription " in body
+    assert '<publicName xsi:type="xsd:string">AOWSIMPORT</publicName>' in body
+
+
+def test_connection_test_names_the_missing_web_service():
+    gateway = make_gateway(lambda r: httpx.Response(200, text=read_error("Webservice innexistant")))
+    with pytest.raises(X3CallError, match="pas le web service AOWSIMPORT : Webservice innexistant"):
+        gateway.ping()
 
 
 # --- Blocage d'une commande : import X3 (AOWSIMPORT / ZYSOH) ---

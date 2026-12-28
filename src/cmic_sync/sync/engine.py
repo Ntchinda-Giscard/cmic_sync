@@ -1,7 +1,8 @@
 """Cycle de traitement : détection des numéros inconnus, blocage et déblocage dans X3.
 
 Règles appliquées (spécification fonctionnelle) :
-- EF-14 / RG-04 : tout numéro lu est vérifié dans X3 ; un numéro introuvable ouvre une anomalie ;
+- EF-14 / RG-04 : si la lecture des commandes X3 est configurée, tout numéro lu est vérifié et un
+  numéro introuvable ouvre une anomalie ; sinon c'est X3 qui refuse le blocage d'un numéro inconnu ;
 - EF-06/07/08, RG-03 : commande due (enlèvement en retard, voir `planning/source.py`) => blocage de
   la commande, ou du client avec compte si le paramètre « Client avec compte » le demande ;
 - EF-09 : blocage idempotent, pas de log en double ;
@@ -157,6 +158,9 @@ class SyncEngine:
         still_missing: list[str] = []
         found: dict[str, X3Order] = {}
         for number, lines in by_number.items():
+            if number and not self._gateway.checks_orders:
+                found[number] = X3Order(order_number=number, customer_code=None)
+                continue
             x3_order = self._gateway.get_order(number) if number else None
             if x3_order is None:
                 report.anomalies_open += 1
