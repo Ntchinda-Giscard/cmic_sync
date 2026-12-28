@@ -248,6 +248,30 @@ def test_an_order_refused_by_x3_does_not_stop_the_others(sessions):
     assert len(events(sessions, "X3_FAILED")) == 2
 
 
+def test_a_release_refused_by_x3_is_retried_without_stopping_the_others(sessions, store):
+    locked = {"ORD-1"}
+
+    class Locked(FakeX3Gateway):
+        def set_block(self, target, *, blocked, reason):
+            if not blocked and target.key in locked:
+                raise X3CallError("Fiche en cours de modification")
+            super().set_block(target, blocked=blocked, reason=reason)
+
+    numbers = ("ORD-1", "ORD-2")
+    source = ListSource(*(line(n, status=DUE) for n in numbers))
+    engine = SyncEngine(source, Locked(orders={n: X3Order(n, None) for n in numbers}), store, dry_run=False)
+    engine.run_cycle()
+
+    source.orders = [line(n, status=PenaltyStatus.DELIVERED) for n in numbers]
+    first = engine.run_cycle()
+    assert (first.blocks_released, first.blocks_rejected) == (1, 1)
+    assert set(store.active_blocks(simulated=False)) == {order_target("ORD-1")}
+
+    locked.clear()
+    assert engine.run_cycle().blocks_released == 1
+    assert store.active_blocks(simulated=False) == {}
+
+
 # --- Journal : web services X3 distincts, commandes et clients ---
 
 WEB_SERVICES = {TargetType.ORDER: "YBLKCMD", TargetType.CUSTOMER: "YBLKCLI"}

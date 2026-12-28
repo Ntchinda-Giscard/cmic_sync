@@ -1,3 +1,4 @@
+import json
 import re
 import smtplib
 from decimal import Decimal
@@ -8,6 +9,7 @@ from fastapi.testclient import TestClient
 from cmic_sync.admins import upsert_admin
 from cmic_sync.domain import BlockTarget, TargetType
 from cmic_sync.web.app import create_app
+from cmic_sync.x3.soap import X3Result, X3SoapClient
 
 PASSWORD = "motdepasse-solide"
 
@@ -357,7 +359,16 @@ def test_blocking_rule_is_editable(admin, service):
     assert (saved.delay_days, saved.excluded_status_list, saved.dry_run) == (20, (), True)
 
 
-def test_a_real_order_block_cannot_be_released_until_the_x3_line_is_known(admin, service):
+@pytest.mark.parametrize("accepted", [True, False], ids=["accepté", "refusé"])
+def test_the_unblock_button_sends_the_unblock_line_to_x3(admin, service, monkeypatch, accepted):
+    lines = []
+
+    def run(self, public_name, input_xml, *, request_config=None):
+        lines.append((public_name, json.loads(input_xml)["GRP1"]["I_FILE"]))
+        output = json.dumps({"GRP1": {"O_STATUS": "0" if accepted else "4", "O_MESSA": "fiche verrouillée"}})
+        return X3Result(status=1, messages=(), result_xml=output)
+
+    monkeypatch.setattr(X3SoapClient, "run", run)
     x3 = service.load_config().x3.model_copy(
         update={"backend": "soap", "url": "http://x3.invalid/soap", "pool_alias": "POOLTEST"}
     )
@@ -373,5 +384,13 @@ def test_a_real_order_block_cannot_be_released_until_the_x3_line_is_known(admin,
         admin, f"/blocks/{block.id}/release", {"reason": "accord", "hold_hours": "24"}, f"/blocks/{block.id}"
     )
 
-    assert target in service.store.active_blocks(simulated=False)
-    assert "débloquer la commande directement dans X3" in admin.get("/logs").text
+    [(web_service, imported)] = lines
+    assert web_service == "AOWSIMPORT"
+    assert re.fullmatch(r"E;ORD-1;;MANUEL;1;\d\d:\d\d;ADMIN\|END", imported)
+    assert (target in service.store.active_blocks(simulated=False)) is not accepted
+    journal = admin.get("/logs").text
+    if accepted:
+        assert "Déblocage manuel de la commande ORD-1 par admin via le web service AOWSIMPORT" in journal
+        assert target in service.store.held_targets()  # dérogation de 24 h : pas de reblocage immédiat
+    else:
+        assert "fiche verrouillée" in journal

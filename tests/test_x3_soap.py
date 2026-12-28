@@ -210,14 +210,15 @@ def test_connection_test_names_the_missing_web_service():
 # --- Blocage d'une commande : import X3 (AOWSIMPORT / ZYSOH) ---
 
 
-def test_order_block_sends_the_import_supplied_by_the_customer():
+@pytest.mark.parametrize(("blocked", "state"), [(True, 2), (False, 1)], ids=["bloquer", "débloquer"])
+def test_order_block_and_unblock_send_the_import_supplied_by_the_customer(blocked, state):
     seen: dict[str, str] = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen["body"] = request.content.decode()
-        return httpx.Response(200, text=import_response({"GRP2": {"O_STATUS": "0", "O_MESSA": ""}}))
+        return httpx.Response(200, text=import_response({"GRP1": {"O_STATUS": "0", "O_MESSA": ""}}))
 
-    make_gateway(handler).set_block(ORDER, blocked=True, reason="retard")
+    make_gateway(handler).set_block(ORDER, blocked=blocked, reason="retard")
 
     def sent(name: str) -> str:
         return html.unescape(re.search(rf"<{name} [^>]*>(.*?)</{name}>", seen["body"], re.S).group(1))
@@ -231,7 +232,7 @@ def test_order_block_sends_the_import_supplied_by_the_customer():
             "I_AOWSTA": "NO",
             "I_EXEC": "REALTIME",
             "I_RECORDSEP": "|",
-            "I_FILE": "E;METAL2609BC00001;;MANUEL;2;09:05;ADMIN|END",
+            "I_FILE": f"E;METAL2609BC00001;;MANUEL;{state};09:05;ADMIN|END",
         }
     }
 
@@ -240,9 +241,9 @@ def test_order_block_sends_the_import_supplied_by_the_customer():
     "answer",
     [
         import_response(None, status=0, message="Commande inexistante"),
-        import_response({"GRP2": {"O_STATUS": "4", "O_MESSA": "Commande inexistante"}}),
-        import_response({"GRP2": [{"O_STATUS": 4, "O_MESSA": "Commande inexistante"}]}),
-        import_response({"GRP2": {"O_STATUS": "0"}}, message="Commande inexistante"),
+        import_response({"GRP1": {"O_STATUS": "4", "O_MESSA": "Commande inexistante"}}),
+        import_response({"GRP1": [{"O_STATUS": 4, "O_MESSA": "Commande inexistante"}]}),
+        import_response({"GRP1": {"O_STATUS": "0"}}, message="Commande inexistante"),
     ],
     ids=["statut-0", "o_status-4", "o_status-tableau", "message-erreur"],
 )
@@ -253,27 +254,19 @@ def test_rejected_import_is_never_taken_for_a_block(answer):
 
 
 def test_import_warnings_do_not_make_the_block_fail():
-    answer = import_response({"GRP2": {"O_STATUS": "0"}}, message="Encours dépassé", kind=2)
+    answer = import_response({"GRP1": {"O_STATUS": "0"}}, message="Encours dépassé", kind=2)
     make_gateway(lambda r: httpx.Response(200, text=answer)).set_block(ORDER, blocked=True, reason="retard")
 
 
 @pytest.mark.parametrize("number", ["", "ORD-1;X", "ORD-1|E;ORD-2;;MANUEL;2;09:05;ADMIN", "ORD-1\nE"])
 def test_order_number_cannot_alter_the_import_file(number):
     with pytest.raises(X3CallError, match="impossible à importer"):
-        build_order_block_input(number, template="ZYSOH", user="ADMIN", at=BLOCKED_AT)
+        build_order_block_input(number, blocked=True, template="ZYSOH", user="ADMIN", at=BLOCKED_AT)
 
 
 def test_import_settings_cannot_contain_separators():
     with pytest.raises(ValidationError, match="séparateurs"):
         X3Config(block_user="ADMIN|END")
-
-
-def test_unblocking_an_order_fails_without_calling_x3():
-    def handler(request: httpx.Request) -> httpx.Response:
-        raise AssertionError("X3 ne doit pas être appelé : ligne de déblocage inconnue")
-
-    with pytest.raises(X3NotConfigured, match="pas encore définie"):
-        make_gateway(handler).set_block(ORDER, blocked=False, reason="payée")
 
 
 # --- Blocage d'un client : sous-programme dédié ---

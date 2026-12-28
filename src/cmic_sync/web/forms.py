@@ -114,8 +114,9 @@ FORMS: dict[str, SectionForm] = {
             ),
             Field(
                 "excluded_statuses",
-                "Statuts jamais bloqués",
-                help="Statuts de livraison ignorés, séparés par des virgules. Vide : aucun n'est ignoré.",
+                "Statuts livrés",
+                help="Une commande à ce statut n'est jamais bloquée, et elle est débloquée si elle l'était. "
+                "Séparer par des virgules ; vide : pas de déblocage automatique.",
             ),
             Field(
                 "block_trigger",

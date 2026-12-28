@@ -6,12 +6,13 @@ Règles appliquées (spécification fonctionnelle) :
 - EF-06/07/08, RG-03 : commande due (enlèvement en retard, voir `planning/source.py`) => blocage de
   la commande, ou du client avec compte si le paramètre « Client avec compte » le demande ;
 - EF-09 : blocage idempotent, pas de log en double ;
-- EF-11 / RG-02 : déblocage uniquement quand la pénalité est indiquée payée ; un client n'est
-  débloqué que lorsqu'il n'a plus aucune pénalité due ;
+- EF-11 / RG-02 : déblocage quand la commande est livrée (toutes ses lignes) ou la pénalité indiquée
+  payée ; un client n'est débloqué que lorsqu'il n'a plus aucune pénalité due ;
 - EF-12 : seuls les blocages du registre de l'intergiciel sont levés ;
 - EF-13 : une cible débloquée à la main n'est pas rebloquée avant la fin de la dérogation ;
 - EF-03 : une panne source/X3 interrompt le cycle ; chaque action déjà faite est complète. Le refus
-  d'UN blocage par X3 (`X3CallError`) n'empêche pas les suivants : il est journalisé et réessayé.
+  d'UN blocage ou déblocage par X3 (`X3CallError`) n'empêche pas les suivants : il est journalisé et
+  réessayé au cycle suivant.
 """
 
 from __future__ import annotations
@@ -34,7 +35,10 @@ from cmic_sync.sync.store import SyncStore
 from cmic_sync.x3.gateway import X3CallError, X3Gateway
 from cmic_sync.x3.soap import X3Error
 
-RELEASE_REASON = "Pénalité payée dans l'outil de planification"
+RELEASE_REASONS = {
+    PenaltyStatus.PAID: "Pénalité payée dans l'outil de planification",
+    PenaltyStatus.DELIVERED: "Commande livrée dans l'outil de planification",
+}
 
 
 @dataclass
@@ -74,7 +78,7 @@ class _TargetState:
     due_reasons: list[str] = field(default_factory=list)
     max_order_due: Decimal = Decimal(0)
     has_due: bool = False
-    has_paid: bool = False
+    release_reason: str | None = None  # renseigné si une commande est payée ou livrée
 
 
 def _aggregate(lines: list[PlanningOrder]) -> tuple[PenaltyStatus, Decimal | None]:
@@ -85,6 +89,9 @@ def _aggregate(lines: list[PlanningOrder]) -> tuple[PenaltyStatus, Decimal | Non
         return PenaltyStatus.DUE, sum(amounts, Decimal(0)) if amounts else None
     if any(line.penalty_status is PenaltyStatus.PAID for line in lines):
         return PenaltyStatus.PAID, None
+    # Livraison partielle : la commande reste bloquée jusqu'à la dernière ligne.
+    if all(line.penalty_status is PenaltyStatus.DELIVERED for line in lines):
+        return PenaltyStatus.DELIVERED, None
     return PenaltyStatus.NONE, None
 
 
@@ -144,9 +151,11 @@ class SyncEngine:
 
         for target, block in active.items():
             state = targets.get(target)
-            if state is not None and state.has_paid and not state.has_due:
-                self._release(target, block)
-                report.blocks_released += 1
+            if state is not None and state.release_reason and not state.has_due:
+                if self._release(target, block, state.release_reason):
+                    report.blocks_released += 1
+                else:
+                    report.blocks_rejected += 1
         return report
 
     # --- Étapes ---
@@ -203,7 +212,7 @@ class SyncEngine:
                     if line.due_reason and line.due_reason not in state.due_reasons
                 ]
             else:
-                state.has_paid = True
+                state.release_reason = state.release_reason or RELEASE_REASONS[status]
         return targets
 
     def _target_for(self, x3_order: X3Order, kinds: dict[str, CustomerKind]) -> BlockTarget:
@@ -258,11 +267,12 @@ class SyncEngine:
         )
         return True
 
-    def _release(self, target: BlockTarget, block: X3Block) -> None:
+    def _release(self, target: BlockTarget, block: X3Block, reason: str) -> bool:
+        """Débloque la cible. Mêmes conventions que `_block` : False si X3 a refusé, lève si en panne."""
         web_service = self._gateway.block_web_service(target.type)
         if not self._dry_run:
             try:
-                self._gateway.set_block(target, blocked=False, reason=RELEASE_REASON)
+                self._gateway.set_block(target, blocked=False, reason=reason)
             except X3Error as exc:
                 self._store.record_x3_failure(
                     target,
@@ -273,6 +283,10 @@ class SyncEngine:
                     order_numbers=[o for o in block.order_numbers.split(", ") if o],
                     amount=block.penalty_amount,
                     consequence="Le blocage reste actif ; nouvel essai au prochain cycle",
+                    skip_repeat=isinstance(exc, X3CallError),
                 )
+                if isinstance(exc, X3CallError):
+                    return False
                 raise
-        self._store.record_release(block, reason=RELEASE_REASON, released_by="auto", web_service=web_service)
+        self._store.record_release(block, reason=reason, released_by="auto", web_service=web_service)
+        return True

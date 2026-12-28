@@ -38,7 +38,8 @@ class OverdueRule:
     """Une commande est à bloquer quand aujourd'hui dépasse `date_d` de plus de `delay_days` jours.
 
     Avec 15 jours et une date au 1er du mois : rien jusqu'au 16 inclus, blocage à partir du 17.
-    Les livraisons dont le statut est dans `excluded_statuses` (déjà livrées) ne sont pas en retard.
+    Les livraisons dont le statut est dans `excluded_statuses` (déjà livrées) ne sont pas en retard, et
+    une commande bloquée dont toutes les lignes ont un de ces statuts est débloquée.
     """
 
     delay_days: int = 15
@@ -56,7 +57,7 @@ class LivraisonSource:
 
     La table n'a ni montant de pénalité ni statut dû/payé (EF-05) : c'est le retard d'enlèvement
     (`OverdueRule`) qui rend une commande « due ». Rien n'y indique un paiement, donc aucune ligne
-    n'est jamais « payée » et l'intergiciel ne débloque rien de lui-même (RG-02).
+    n'est jamais « payée » : c'est la livraison (statut « Livré ») qui débloque.
     """
 
     def __init__(
@@ -86,15 +87,15 @@ class LivraisonSource:
         # MySQL peut renvoyer une chaîne pour une date invalide ('0000-00-00').
         pickup_date = row.date_d if isinstance(row.date_d, date) else None
         status, reason, date_unusable = PenaltyStatus.NONE, None, False
-        if not self._rule.excludes(row.statut or ""):
-            if pickup_date is None or pickup_date.year < OLDEST_CREDIBLE_YEAR:
-                date_unusable = True
-            elif self._rule.is_overdue(pickup_date, today):
-                status = PenaltyStatus.DUE
-                reason = (
-                    f"enlèvement prévu le {pickup_date:%d/%m/%Y}, "
-                    f"délai de {self._rule.delay_days} jours dépassé"
-                )
+        if self._rule.excludes(row.statut or ""):
+            status = PenaltyStatus.DELIVERED
+        elif pickup_date is None or pickup_date.year < OLDEST_CREDIBLE_YEAR:
+            date_unusable = True
+        elif self._rule.is_overdue(pickup_date, today):
+            status = PenaltyStatus.DUE
+            reason = (
+                f"enlèvement prévu le {pickup_date:%d/%m/%Y}, délai de {self._rule.delay_days} jours dépassé"
+            )
         return PlanningOrder(
             source_ref=row.code_liv,
             order_number=normalize_order_number(row.ncde or ""),

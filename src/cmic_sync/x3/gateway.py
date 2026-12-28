@@ -8,9 +8,8 @@ Hypothèses À VALIDER avec le consultant X3 (modifiables par variables d'enviro
 - blocage d'un client (option, désactivée par défaut) : sous-programme X3 à développer
   (`customer_block_publication`), contrat proposé dans `build_block_input`.
 
-Fourni par le client : le blocage d'une commande passe par le web service d'import `AOWSIMPORT` et le
-modèle d'import `ZYSOH` (`build_order_block_input`). L'équivalent pour DÉBLOQUER une commande n'est pas
-encore connu : `set_block(..., blocked=False)` échoue explicitement plutôt que d'envoyer autre chose.
+Fourni par le client : le blocage et le déblocage d'une commande passent par le web service d'import
+`AOWSIMPORT` et le modèle d'import `ZYSOH` (`build_order_block_input`).
 """
 
 from __future__ import annotations
@@ -30,6 +29,7 @@ log = logging.getLogger(__name__)
 
 IMPORT_REQUEST_CONFIG = "adxwss.optreturn=JSON&adxwss.beautify=true&adxwss.trace.on=off"
 X3_MESSAGE_ERROR = 3
+ORDER_BLOCKED, ORDER_UNBLOCKED = 2, 1  # état de la commande dans la ligne importée
 
 
 class X3CallError(X3Error):
@@ -57,14 +57,17 @@ def block_web_service_missing(target_type: TargetType) -> str:
     return "web service X3 de blocage des clients non renseigné (X3_CUSTOMER_BLOCK_PUBLICATION)"
 
 
-def build_order_block_input(order_number: str, *, template: str, user: str, at: datetime) -> str:
-    """Paramètre JSON d'AOWSIMPORT qui bloque une commande.
+def build_order_block_input(
+    order_number: str, *, blocked: bool, template: str, user: str, at: datetime
+) -> str:
+    """Paramètre JSON d'AOWSIMPORT qui bloque ou débloque une commande.
 
-    Ligne importée : `E;<n° commande>;;MANUEL;2;<HH:MM du blocage>;<utilisateur>`, `|` terminant
-    l'enregistrement. Les autres valeurs sont fixées par le modèle d'import du client.
+    Ligne importée : `E;<n° commande>;;MANUEL;<2 = bloquer, 1 = débloquer>;<HH:MM>;<utilisateur>`, `|`
+    terminant l'enregistrement. Les autres valeurs sont fixées par le modèle d'import du client.
     """
     if not order_number or has_import_separator(order_number):
         raise X3CallError(f"numéro de commande {order_number!r} impossible à importer (caractère ; ou |)")
+    state = ORDER_BLOCKED if blocked else ORDER_UNBLOCKED
     return json.dumps(
         {
             "GRP1": {
@@ -72,7 +75,7 @@ def build_order_block_input(order_number: str, *, template: str, user: str, at: 
                 "I_AOWSTA": "NO",
                 "I_EXEC": "REALTIME",
                 "I_RECORDSEP": "|",
-                "I_FILE": f"E;{order_number};;MANUEL;2;{at:%H:%M};{user}|END",
+                "I_FILE": f"E;{order_number};;MANUEL;{state};{at:%H:%M};{user}|END",
             }
         },
         ensure_ascii=False,
@@ -188,13 +191,12 @@ class SoapX3Gateway:
             raise X3CallError(f"X3 a répondu en erreur : {result.error_text()}")
 
     def _block_order(self, publication: str, order_number: str, *, blocked: bool) -> None:
-        if not blocked:
-            raise X3NotConfigured(
-                "la ligne d'import X3 qui débloque une commande n'est pas encore définie : "
-                "débloquer la commande directement dans X3"
-            )
         payload = build_order_block_input(
-            order_number, template=self._c.block_import_template, user=self._c.block_user, at=self._now()
+            order_number,
+            blocked=blocked,
+            template=self._c.block_import_template,
+            user=self._c.block_user,
+            at=self._now(),
         )
         result = self._client.run(publication, payload, request_config=IMPORT_REQUEST_CONFIG)
         response = " ".join((result.result_xml or "").split())

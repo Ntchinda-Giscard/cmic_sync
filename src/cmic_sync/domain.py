@@ -11,6 +11,7 @@ from enum import StrEnum
 class PenaltyStatus(StrEnum):
     DUE = "due"  # pénalité à payer : bloquer
     PAID = "paid"  # pénalité payée : débloquer
+    DELIVERED = "delivered"  # livrée : débloquer quand toutes les lignes de la commande le sont
     NONE = "none"  # aucune pénalité
 
 

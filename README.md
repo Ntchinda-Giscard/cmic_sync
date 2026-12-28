@@ -33,8 +33,10 @@ de 15 jours (à partir du 16e jour). Le délai se règle dans Paramètres › Tr
 - Par défaut, l'existence du numéro n'est pas vérifiée avant l'appel : X3 refuse les numéros inconnus
   (visible dans le Journal). Pour vérifier tous les numéros et recevoir les rapports d'anomalies
   (EF-14), publier l'objet commande dans X3 et renseigner `X3_ORDER_PUBLICATION`.
-- **Pas de déblocage dans X3 pour l'instant** : la ligne d'import correspondante n'est pas connue. Une
-  commande bloquée le reste même si elle est livrée ou replanifiée ; la débloquer dans X3.
+- **Déblocage manuel** : le bouton « Débloquer » (page Blocages) envoie la même ligne avec `1` au lieu de
+  `2`. Si la commande est toujours en retard, elle est rebloquée à la fin de la dérogation choisie.
+- **Déblocage automatique** : une commande bloquée par l'intergiciel est débloquée au cycle suivant quand
+  toutes ses lignes sont au statut « Livré ». Un simple changement de date ne la débloque pas.
 
 ## Interface d'administration
 
@@ -111,9 +113,8 @@ elle est joignable depuis le conteneur via `host.docker.internal`. Derrière HTT
 
 ## Points à valider avec le client
 
-1. **Déblocage** : quel événement débloque une commande (paiement, livraison, nouvelle date) et quelle
-   ligne d'import X3 envoyer ? La table `livraison` ne contient ni montant de pénalité, ni statut
-   dû/payé, ni date de paiement (EF-05, EF-11).
+1. **Pénalité payée** : le paiement devrait aussi débloquer une commande (EF-11), mais la table
+   `livraison` ne contient ni montant de pénalité, ni statut dû/payé, ni date de paiement (EF-05).
 2. **Blocage d'un client** (facultatif, désactivé par défaut) : demanderait un sous-programme X3 dédié,
    contrat proposé dans `build_block_input` (`src/cmic_sync/x3/gateway.py`).
 3. **Paramètres X3** : version (V12+ ou V6), pool, publications `SOH` / `BPC`, champ et valeurs

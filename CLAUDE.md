@@ -57,7 +57,7 @@ SECRET_KEY=... docker compose up --build        # MariaDB 10.4 (stand-in for the
 - `db/app_models.py` + `migrations/`: `x3_block` (registry of blocks we placed; `hold_until` after a
   manual release), `order_anomaly`, `event_log`, `app_setting`, `admin_user`.
 - `planning/source.py`: `LivraisonSource` maps `livraison` rows to `domain.PlanningOrder`; `OverdueRule`
-  is the blocking rule (due when today > `date_d` + 15 days, `Livré` rows ignored, both editable).
+  is the blocking rule (due when today > `date_d` + 15 days; `Livré` never due and releases; editable).
 - `x3/soap.py`: SOAP client. `x3/gateway.py`: `SoapX3Gateway` / `FakeX3Gateway`, built from `X3Config`.
 - `sync/engine.py`: one cycle = existence check of every order number (anomalies), then block/unblock
   decisions; targets on hold are skipped. `sync/store.py`: each action + its log entry in one transaction.
@@ -85,13 +85,13 @@ SECRET_KEY=... docker compose up --build        # MariaDB 10.4 (stand-in for the
 
 ## Open questions (block full behaviour)
 
-1. **Unblocking is undefined**: the customer gave the rule and the X3 call for blocking only. `livraison`
-   has no penalty amount or paid status (EF-05), so `LivraisonSource` never returns `PAID` and nothing is
-   released automatically; `set_block(blocked=False)` on an order raises `X3NotConfigured`. Needed: the
-   event that releases an order and the matching import line.
+1. **No payment data**: an order is released by hand (UI button) or when all its lines are `Livré`
+   (`PenaltyStatus.DELIVERED`, the user's decision; a mere date change doesn't release). Releasing on
+   payment (EF-11) isn't possible: `livraison` has no penalty amount or paid status (EF-05), so
+   `LivraisonSource` never returns `PAID`.
 2. **X3 blocking mechanism**: orders are blocked (customer's decision, `account_target="order"` by default)
    through the standard import web service `AOWSIMPORT`, template `ZYSOH`, JSON input, line
-   `E;<order>;;MANUEL;2;<HH:MM local>;<user>|END` (`x3/gateway.py::build_order_block_input`). The call can
+   `E;<order>;;MANUEL;<2 block, 1 unblock>;<HH:MM local>;<user>|END` (`x3/gateway.py::build_order_block_input`). The call can
    succeed while the import is rejected: `import_error` checks `status`, error messages and `O_STATUS`.
    Blocking customers instead would need a custom subprogram (`build_block_input`, proposed contract).
    The journal records which web service was called (`event_log.web_service`; event types

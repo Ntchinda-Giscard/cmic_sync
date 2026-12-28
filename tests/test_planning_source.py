@@ -8,13 +8,13 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
 from cmic_sync.db.app_models import EventLog, X3Block
-from cmic_sync.db.source_models import SourceBase
-from cmic_sync.domain import PenaltyStatus
+from cmic_sync.db.source_models import Livraison, SourceBase
+from cmic_sync.domain import BlockTarget, PenaltyStatus, TargetType
 from cmic_sync.managed_config import ProcessingConfig
 from cmic_sync.planning.source import LivraisonSource, OverdueRule
 from cmic_sync.worker import run_once
 
-DUE, NONE = PenaltyStatus.DUE, PenaltyStatus.NONE
+DUE, NONE, DELIVERED = PenaltyStatus.DUE, PenaltyStatus.NONE, PenaltyStatus.DELIVERED
 TODAY = date(2026, 12, 28)
 
 
@@ -51,7 +51,7 @@ def test_the_reason_gives_the_planned_date(read):
 @pytest.mark.parametrize("statut", ["Livré", "livré ", "LIVRE"])
 def test_delivered_orders_are_never_due(read, statut):
     [order] = read(livraison("L1", "ORD-1", date_d=date(2026, 9, 1), statut=statut))
-    assert (order.penalty_status, order.date_unusable) == (NONE, False)
+    assert (order.penalty_status, order.date_unusable) == (DELIVERED, False)
 
 
 def test_delay_and_ignored_statuses_are_configurable(read):
@@ -102,3 +102,35 @@ def test_a_full_cycle_simulates_the_block_of_overdue_orders_only(service, source
     assert (block.target_type, block.target_key, block.simulated) == ("ORDER", "METAL2609BC00003", True)
     assert block.penalty_amount is None
     assert (event.web_service, event.details["simulated"]) == ("AOWSIMPORT", True)
+
+
+def test_a_blocked_order_is_released_once_marked_as_delivered(service, source_url):
+    number = "METAL2609BC00003"
+    engine = create_engine(source_url)
+
+    def update(code: str, **values) -> None:
+        with Session(engine) as session, session.begin():
+            row = session.get(Livraison, code)
+            for name, value in values.items():
+                setattr(row, name, value)
+
+    with Session(engine) as session, session.begin():
+        late = date.today() - timedelta(days=60)
+        session.add_all([livraison("LIV-3", number, date_d=late), livraison("LIV-4", number)])
+    assert run_once(service).blocks_applied == 1
+
+    update("LIV-3", statut="Livré")  # LIV-4 n'est pas livrée : livraison partielle
+    assert run_once(service).blocks_released == 0
+    update("LIV-4", statut="Livré")
+    report = run_once(service)
+    again = run_once(service)
+    engine.dispose()
+
+    assert (report.blocks_released, again.blocks_released, again.blocks_applied) == (1, 0, 0)
+    with service.sessions() as session:
+        [block] = session.scalars(select(X3Block))
+    assert (block.released_by, block.release_reason) == (
+        "auto",
+        "Commande livrée dans l'outil de planification",
+    )
+    assert BlockTarget(TargetType.ORDER, number) not in service.store.active_blocks(simulated=True)
